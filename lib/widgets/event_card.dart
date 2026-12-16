@@ -1,191 +1,299 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
+
+import '../core/theme/soft_island_theme.dart';
 import '../models/event_model.dart';
 import '../utils/date_calculator.dart';
 
+enum _EventAction { edit, delete }
+
+/// 纪念日卡片。[hero] 为主纪念日的大画框，其余为紧凑行。
 class EventCard extends StatelessWidget {
-  final EventModel event;
-  final VoidCallback onEdit;
-  final VoidCallback onDelete;
-
-  static const _cardRadius = 16.0;
-  static const _headerGradient = LinearGradient(
-    begin: Alignment.topCenter,
-    end: Alignment.bottomCenter,
-    colors: [Color(0xFFFFAA00), Color(0xFFFF7700)],
-  );
-
   const EventCard({
     super.key,
     required this.event,
+    required this.today,
     required this.onEdit,
     required this.onDelete,
+    this.hero = false,
   });
 
+  final EventModel event;
+  final DateTime today;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
+  final bool hero;
+
+  int get _days => DateCalculator.totalDays(event.date, now: today);
+
+  String get _dateText {
+    const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
+    return '${DateFormat('yyyy年M月d日').format(event.date)} '
+        '周${weekdays[event.date.weekday - 1]}';
+  }
+
   @override
-  Widget build(BuildContext context) {
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final from = DateTime(event.date.year, event.date.month, event.date.day);
-    final total = today.difference(from).inDays;
-    final bd = DateCalculator.breakdown(event.date);
+  Widget build(BuildContext context) =>
+      hero ? _buildHero(context) : _buildCompact(context);
 
-    final weekdays = ['一', '二', '三', '四', '五', '六', '日'];
-    final startWeekday = weekdays[event.date.weekday - 1];
-    final todayWeekday = weekdays[now.weekday - 1];
-    final startStr = DateFormat('yyyy-M-d').format(event.date);
-    final todayStr = DateFormat('yyyy-M-d').format(now);
-
-    return GestureDetector(
-      onLongPress: () => _showMenu(context),
-      child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(_cardRadius),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.18),
-              blurRadius: 16,
-              offset: const Offset(0, 6),
-            ),
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.08),
-              blurRadius: 4,
-              offset: const Offset(0, 2),
-            ),
-          ],
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(_cardRadius),
-          child: Column(
-            children: [
-              // 橙色渐变顶栏
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-                decoration: const BoxDecoration(gradient: _headerGradient),
-                child: Text(
-                  event.name,
-                  style: GoogleFonts.inter(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.white,
-                    shadows: [
-                      Shadow(
-                        color: Colors.black.withValues(alpha: 0.2),
-                        blurRadius: 4,
-                        offset: const Offset(0, 1),
-                      ),
-                    ],
-                  ),
-                  textAlign: TextAlign.center,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              // 白色主体：大数字
-              Container(
-                width: double.infinity,
-                color: const Color(0xFFF8F8F8),
-                padding: const EdgeInsets.symmetric(vertical: 20),
+  Widget _buildHero(BuildContext context) {
+    final t = SoftIsland.of(context);
+    final days = _days;
+    return IslandCard(
+      radius: 36,
+      padding: const EdgeInsets.all(10),
+      onTap: onEdit,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(27),
+            child: CustomPaint(
+              painter: _IslandScenery(t),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(22, 14, 10, 24),
                 child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // 超大天数数字
-                    Text(
-                      '$total',
-                      style: GoogleFonts.inter(
-                        fontSize: 96,
-                        fontWeight: FontWeight.w800,
-                        color: const Color(0xFF1C1C1E),
-                        height: 1.0,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 4),
-                    // 年月日细分（有则显示）
-                    if (total >= 30)
-                      Text(
-                        _formatBreakdown(bd),
-                        style: GoogleFonts.inter(
-                          fontSize: 13,
-                          color: const Color(0xFFAAAAAA),
-                          fontWeight: FontWeight.w400,
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            event.name,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 20,
+                                height: 1.35,
+                                fontWeight: FontWeight.w600,
+                                color: t.ink),
+                          ),
                         ),
-                      ),
+                        _menu(t),
+                      ],
+                    ),
+                    const SizedBox(height: 56),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: days == 0
+                          ? Text('就是今天',
+                              style: numeralStyle(
+                                  size: 60,
+                                  color: t.ink,
+                                  weight: FontWeight.w700))
+                          : Row(
+                              crossAxisAlignment: CrossAxisAlignment.baseline,
+                              textBaseline: TextBaseline.alphabetic,
+                              children: [
+                                if (days < 0)
+                                  Text('还有 ',
+                                      style: TextStyle(
+                                          fontSize: 18, color: t.ink)),
+                                Text('${days.abs()}',
+                                    style: numeralStyle(
+                                        size: 96,
+                                        color: t.ink,
+                                        weight: FontWeight.w700,
+                                        letterSpacing: -3)),
+                                const SizedBox(width: 8),
+                                Text('天',
+                                    style: TextStyle(
+                                        fontSize: 20, color: t.ink)),
+                              ],
+                            ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(_dateText,
+                        style: TextStyle(fontSize: 14, color: t.ink)),
+                    if (days.abs() >= 31) ...[
+                      const SizedBox(height: 2),
+                      Text(_breakdownText,
+                          style: TextStyle(fontSize: 13, color: t.inkSoft)),
+                    ],
                   ],
                 ),
               ),
-              // 分隔线
-              const Divider(height: 1, thickness: 1, color: Color(0xFFEEEEEE)),
-              // 底部日期信息
-              Container(
-                width: double.infinity,
-                color: Colors.white,
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                child: Text(
-                  '$startStr 周$startWeekday  ～  $todayStr 周$todayWeekday',
-                  style: GoogleFonts.inter(
-                    fontSize: 13,
-                    color: const Color(0xFFAAAAAA),
-                    fontWeight: FontWeight.w400,
-                  ),
-                  textAlign: TextAlign.center,
-                ),
-              ),
-            ],
+            ),
+          ),
+          if (days >= 0)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 16, 14, 10),
+              child: _milestone(t),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _milestone(SoftIsland t) {
+    final next = DateCalculator.nextMilestone(event.date, now: today);
+    final reached = next.daysRemaining == 0;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text.rich(
+          TextSpan(children: [
+            TextSpan(text: reached ? '今天正好 ' : '距离 '),
+            TextSpan(
+                text: next.label,
+                style: TextStyle(color: t.berry, fontWeight: FontWeight.w600)),
+            if (!reached) TextSpan(text: ' 还有 ${next.daysRemaining} 天'),
+          ]),
+          style: TextStyle(
+            fontSize: 14,
+            color: t.ink,
+            fontFeatures: const [FontFeature.tabularFigures()],
           ),
         ),
+        const SizedBox(height: 10),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(2),
+          child: LinearProgressIndicator(
+            value: next.progress,
+            minHeight: 3,
+            color: t.berry,
+            backgroundColor: t.well,
+            semanticsLabel: '下一里程碑进度',
+          ),
+        ),
+      ],
+    );
+  }
+
+  String get _breakdownText {
+    final bd = DateCalculator.breakdown(event.date, now: today);
+    return [
+      if (bd.years > 0) '${bd.years} 年',
+      if (bd.months > 0) '${bd.months} 个月',
+      if (bd.days > 0) '${bd.days} 天',
+    ].join(' ');
+  }
+
+  Widget _buildCompact(BuildContext context) {
+    final t = SoftIsland.of(context);
+    final days = _days;
+    final accent = days < 0 ? t.jade : t.berry;
+    final next = DateCalculator.nextMilestone(event.date, now: today);
+    return IslandCard(
+      radius: 26,
+      padding: const EdgeInsets.fromLTRB(20, 14, 6, 14),
+      onTap: onEdit,
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(event.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: t.ink)),
+                const SizedBox(height: 4),
+                Text(
+                  days < 0
+                      ? _dateText
+                      : next.daysRemaining == 0
+                          ? '今天正好 ${next.label}'
+                          : '距离 ${next.label} 还有 ${next.daysRemaining} 天',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 13, color: t.inkSoft),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          if (days == 0)
+            Text('今天',
+                style: TextStyle(
+                    fontSize: 20, fontWeight: FontWeight.w700, color: accent))
+          else
+            Text.rich(
+              TextSpan(children: [
+                if (days < 0) const TextSpan(text: '还有 '),
+                TextSpan(
+                    text: '${days.abs()}',
+                    style: numeralStyle(
+                        size: 28, color: accent, weight: FontWeight.w700)),
+                const TextSpan(text: ' 天'),
+              ]),
+              style: TextStyle(fontSize: 13, color: t.inkSoft),
+            ),
+          _menu(t),
+        ],
       ),
     );
   }
 
-  String _formatBreakdown(({int years, int months, int days}) bd) {
-    final parts = <String>[];
-    if (bd.years > 0) parts.add('${bd.years}年');
-    if (bd.months > 0) parts.add('${bd.months}个月');
-    if (bd.days > 0) parts.add('${bd.days}天');
-    return parts.isEmpty ? '就是今天' : parts.join(' ');
+  Widget _menu(SoftIsland t) => PopupMenuButton<_EventAction>(
+        tooltip: '更多操作',
+        icon: Icon(Icons.more_horiz_rounded, color: t.inkSoft),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        onSelected: (action) => switch (action) {
+          _EventAction.edit => onEdit(),
+          _EventAction.delete => onDelete(),
+        },
+        itemBuilder: (_) => [
+          const PopupMenuItem(value: _EventAction.edit, child: Text('编辑')),
+          PopupMenuItem(
+            value: _EventAction.delete,
+            child: Text('删除', style: TextStyle(color: t.danger)),
+          ),
+        ],
+      );
+}
+
+/// 画框内的浮屿风景：日间晨雾远山，夜间月光海面，颜色全部取自 Token。
+class _IslandScenery extends CustomPainter {
+  const _IslandScenery(this.t);
+
+  final SoftIsland t;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    Color on(Color color, double alpha) =>
+        Color.alphaBlend(color.withValues(alpha: alpha), t.islandSolid);
+
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [on(t.berry, 0.24), on(t.berry, 0.08), on(t.jade, 0.14)],
+          stops: const [0, 0.55, 1],
+        ).createShader(rect),
+    );
+
+    final orb = Offset(size.width * 0.76, size.height * 0.36);
+    canvas.drawCircle(
+        orb, 62, Paint()..color = t.berry.withValues(alpha: 0.10));
+    canvas.drawCircle(
+        orb, 38, Paint()..color = t.berry.withValues(alpha: 0.34));
+
+    void ridge(double base, double rise, double phase, double alpha) {
+      final path = Path()
+        ..moveTo(0, size.height)
+        ..lineTo(0, size.height * base)
+        ..cubicTo(
+          size.width * (0.22 + phase), size.height * (base - rise),
+          size.width * (0.44 + phase), size.height * (base + rise * 0.7),
+          size.width, size.height * (base - rise * 0.55),
+        )
+        ..lineTo(size.width, size.height)
+        ..close();
+      canvas.drawPath(path, Paint()..color = t.jade.withValues(alpha: alpha));
+    }
+
+    ridge(0.66, 0.16, 0.10, 0.10);
+    ridge(0.80, 0.12, 0.28, 0.12);
   }
 
-  void _showMenu(BuildContext context) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      builder: (_) => Container(
-        margin: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const SizedBox(height: 8),
-            Container(
-              width: 36,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.grey[300],
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-            const SizedBox(height: 16),
-            ListTile(
-              leading: const Icon(Icons.edit_outlined, color: Color(0xFF3C3C3C)),
-              title: Text('编辑', style: GoogleFonts.inter(color: const Color(0xFF3C3C3C), fontWeight: FontWeight.w500)),
-              onTap: () { Navigator.pop(context); onEdit(); },
-            ),
-            ListTile(
-              leading: const Icon(Icons.delete_outline, color: Colors.red),
-              title: Text('删除', style: GoogleFonts.inter(color: Colors.red, fontWeight: FontWeight.w500)),
-              onTap: () { Navigator.pop(context); onDelete(); },
-            ),
-            const SizedBox(height: 16),
-          ],
-        ),
-      ),
-    );
-  }
+  @override
+  bool shouldRepaint(_IslandScenery old) => old.t != t;
 }

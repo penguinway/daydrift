@@ -1,8 +1,26 @@
+import 'dart:math';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/timezone.dart' as tz;
 import 'package:timezone/data/latest_all.dart' as tz_data;
 import '../models/event_model.dart';
+import '../utils/date_calculator.dart';
+
+/// 一条待排程的提醒，[dateTime] 为本地时间。
+class ReminderPlan {
+  final int id;
+  final DateTime dateTime;
+  final String title;
+  final String body;
+
+  const ReminderPlan({
+    required this.id,
+    required this.dateTime,
+    required this.title,
+    required this.body,
+  });
+}
 
 class NotificationService {
   static final NotificationService _instance = NotificationService._();
@@ -27,48 +45,74 @@ class NotificationService {
     await _runSafely('请求通知权限', () async {
       await _plugin.resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin>()?.requestNotificationsPermission();
-      await _plugin.resolvePlatformSpecificImplementation<
-          AndroidFlutterLocalNotificationsPlugin>()?.requestExactAlarmsPermission();
     });
   }
+
+  /// 计算事件接下来的提醒：当天与提前提醒各自取首个晚于 [now] 的触发时刻。
+  ///
+  /// 比较的是含时分的完整触发时刻，因此当天提醒尚未到点时不会跳到明年。
+  static List<ReminderPlan> planReminders(EventModel event, DateTime now) {
+    if (!event.reminderEnabled) return const [];
+
+    final (dayOfTime, anniversary) = _nextTrigger(event, 0, now);
+    final days = DateCalculator.daysBetween(event.date, anniversary);
+    final plans = [
+      ReminderPlan(
+        id: event.notificationId,
+        dateTime: dayOfTime,
+        title: '🎉 今天是「${event.name}」纪念日！',
+        body: days == 0 ? '从今天开始记录' : '已经 $days 天了',
+      ),
+    ];
+
+    if (event.reminderDaysBefore > 0) {
+      final (advanceTime, _) =
+          _nextTrigger(event, event.reminderDaysBefore, now);
+      plans.add(ReminderPlan(
+        id: event.advanceNotificationId,
+        dateTime: advanceTime,
+        title: '📅 「${event.name}」纪念日还有 ${event.reminderDaysBefore} 天',
+        body: '记得准备一下哦',
+      ));
+    }
+    return plans;
+  }
+
+  static (DateTime, DateTime) _nextTrigger(
+    EventModel event,
+    int daysBefore,
+    DateTime now,
+  ) {
+    // 未来的事件从其发生当年算起，不在发生前提醒「周年」。
+    var year = max(now.year, event.date.year);
+    while (true) {
+      final anniversary = DateCalculator.anniversaryInYear(event.date, year);
+      final trigger = _triggerTime(event, anniversary, daysBefore);
+      if (trigger.isAfter(now)) return (trigger, anniversary);
+      year++;
+    }
+  }
+
+  /// 用日历天数回退而非 Duration，跨夏令时仍保持设定的时分。
+  static DateTime _triggerTime(
+    EventModel event,
+    DateTime anniversary,
+    int daysBefore,
+  ) =>
+      DateTime(
+        anniversary.year,
+        anniversary.month,
+        anniversary.day - daysBefore,
+        event.reminderHour,
+        event.reminderMinute,
+      );
 
   Future<void> scheduleReminder(EventModel event) async {
     if (!event.reminderEnabled) return;
     await _runSafely('设置提醒', () async {
       await _cancelReminder(event);
-
-      final now = DateTime.now();
-      final thisYear = DateTime(now.year, event.date.month, event.date.day);
-      var nextAnniversary = thisYear.isBefore(now) || thisYear.isAtSameMomentAs(now)
-          ? DateTime(now.year + 1, event.date.month, event.date.day)
-          : thisYear;
-
-      final dayOfReminder = DateTime(
-        nextAnniversary.year,
-        nextAnniversary.month,
-        nextAnniversary.day,
-        event.reminderHour,
-        event.reminderMinute,
-      );
-      if (dayOfReminder.isAfter(now)) {
-        await _schedule(
-          id: event.notificationId,
-          dateTime: dayOfReminder,
-          title: '🎉 今天是「${event.name}」纪念日！',
-          body: '已经 ${now.difference(event.date).inDays + (nextAnniversary.difference(now).inDays)} 天了',
-        );
-      }
-
-      if (event.reminderDaysBefore > 0) {
-        final advanceDate = dayOfReminder.subtract(Duration(days: event.reminderDaysBefore));
-        if (advanceDate.isAfter(now)) {
-          await _schedule(
-            id: event.notificationId + 1,
-            dateTime: advanceDate,
-            title: '📅 「${event.name}」纪念日还有 ${event.reminderDaysBefore} 天',
-            body: '记得准备一下哦',
-          );
-        }
+      for (final plan in planReminders(event, DateTime.now())) {
+        await _schedule(plan);
       }
     });
   }
@@ -79,29 +123,75 @@ class NotificationService {
 
   Future<void> _cancelReminder(EventModel event) async {
     await _plugin.cancel(event.notificationId);
-    await _plugin.cancel(event.notificationId + 1);
+    await _plugin.cancel(event.advanceNotificationId);
   }
 
-  Future<void> rescheduleAll(List<EventModel> events) async {
-    await _runSafely('重排提醒', _plugin.cancelAll);
-    for (final event in events) {
-      if (event.reminderEnabled) {
-        await scheduleReminder(event);
-      }
+  /// 按 [events] 重排全部提醒。
+  ///
+  /// 只取消不再需要的待触发提醒（含旧版通知 ID），不用 cancelAll，以免清掉
+  /// 通知栏里已送达的提醒。非精确闹钟可能晚于设定时刻送达，今天已到点但仍在
+  /// 待触发列表中的提醒保持原样，留待下次启动再排到明年。
+  Future<void> rescheduleAll(List<EventModel> events, {DateTime? now}) async {
+    final current = now ?? DateTime.now();
+    var pending = <int>{};
+    try {
+      pending = {
+        for (final request in await _plugin.pendingNotificationRequests())
+          request.id,
+      };
+    } catch (error) {
+      debugPrint('读取待触发通知失败: $error');
+      await _runSafely('重排提醒', _plugin.cancelAll);
+    }
+
+    final plans = [for (final event in events) ...planReminders(event, current)];
+    final dueToday = {
+      for (final event in events) ..._dueTodayIds(event, current),
+    };
+
+    for (final id in pending.difference({for (final plan in plans) plan.id})) {
+      await _runSafely('取消提醒', () => _plugin.cancel(id));
+    }
+    for (final plan in plans) {
+      if (pending.contains(plan.id) && dueToday.contains(plan.id)) continue;
+      // 同 ID 的排程会直接覆盖旧排程，无需先取消。
+      await _runSafely('设置提醒', () => _schedule(plan));
     }
   }
 
-  Future<void> _schedule({
-    required int id,
-    required DateTime dateTime,
-    required String title,
-    required String body,
-  }) async {
+  /// 触发时刻在今天且已过的提醒 ID。
+  static Set<int> _dueTodayIds(EventModel event, DateTime now) {
+    bool isDue(int daysBefore) {
+      // 提前提醒可能落在周年日的前一年，因此也检查次年。
+      for (var year = max(now.year, event.date.year);
+          year <= now.year + 1;
+          year++) {
+        final trigger = _triggerTime(
+          event,
+          DateCalculator.anniversaryInYear(event.date, year),
+          daysBefore,
+        );
+        if (!trigger.isAfter(now) &&
+            DateCalculator.daysBetween(trigger, now) == 0) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    return {
+      if (isDue(0)) event.notificationId,
+      if (event.reminderDaysBefore > 0 && isDue(event.reminderDaysBefore))
+        event.advanceNotificationId,
+    };
+  }
+
+  Future<void> _schedule(ReminderPlan plan) async {
     await _plugin.zonedSchedule(
-      id,
-      title,
-      body,
-      tz.TZDateTime.from(dateTime, tz.local),
+      plan.id,
+      plan.title,
+      plan.body,
+      tz.TZDateTime.from(plan.dateTime, tz.local),
       const NotificationDetails(
         android: AndroidNotificationDetails(
           'anniversary_reminder',
