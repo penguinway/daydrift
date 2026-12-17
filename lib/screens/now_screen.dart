@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
-import 'package:latlong2/latlong.dart';
+import 'package:latlong2/latlong.dart' hide Path;
 import 'package:uuid/uuid.dart';
 
 import '../core/theme/soft_island_theme.dart';
@@ -52,10 +52,10 @@ class NowScreen extends ConsumerStatefulWidget {
 }
 
 class _NowScreenState extends ConsumerState<NowScreen> {
-  static const _markerSize = Size(168, 156);
+  static const _markerSize = Size(168, 116);
 
-  /// 气泡头像在坐标点一侧占用的高度。
-  static const _avatarExtent = 80.0;
+  /// 水滴在坐标点一侧占用的高度，含角标与光晕。
+  static const _avatarExtent = 60.0;
 
   final _map = MapController();
   final _bottomKey = GlobalKey();
@@ -124,7 +124,7 @@ class _NowScreenState extends ConsumerState<NowScreen> {
     final scale = math.min(1.0, size.height * 0.92 / (top + bottom));
     top *= scale;
     bottom *= scale;
-    final side = math.min(60.0, size.width * 0.2);
+    final side = math.min(_markerSize.width / 2, size.width * 0.22);
     _map.fitCamera(CameraFit.coordinates(
       coordinates: points,
       padding: EdgeInsets.fromLTRB(side, top, side, bottom),
@@ -710,18 +710,6 @@ class _PersonBubbleState extends State<_PersonBubble>
       if (widget.mood case final mood?) _moodBubble(t, mood),
       const SizedBox(height: 6),
       _avatar(t),
-      if (widget.stand != _BubbleStand.none) ...[
-        const SizedBox(height: 5),
-        Container(
-          width: 10,
-          height: 10,
-          decoration: BoxDecoration(
-            color: widget.color,
-            shape: BoxShape.circle,
-            border: Border.all(color: t.islandSolid, width: 2),
-          ),
-        ),
-      ],
     ];
     return MediaQuery.withClampedTextScaling(
       maxScaleFactor: 1.2,
@@ -753,79 +741,166 @@ class _PersonBubbleState extends State<_PersonBubble>
         ),
       );
 
-  Widget _avatar(SoftIsland t) => Stack(
+  /// 水滴圆头直径，尖端另占 [_tipExtent]。
+  static const _headSize = 36.0;
+  static const _tipExtent = 12.0;
+
+  /// 地图上为水滴，尖端正落在坐标点；没有坐标时只留圆头，避免误指位置。
+  Widget _avatar(SoftIsland t) {
+    final below = widget.stand == _BubbleStand.below;
+    final tip = widget.stand == _BubbleStand.none ? 0.0 : _tipExtent;
+    final headTop = below ? tip : 0.0;
+    Widget onHead({Key? key, required Widget child}) => Positioned(
+          key: key,
+          top: headTop,
+          left: 0,
+          width: _headSize,
+          height: _headSize,
+          child: child,
+        );
+    return SizedBox(
+      width: _headSize,
+      height: _headSize + tip,
+      child: Stack(
         clipBehavior: Clip.none,
-        alignment: Alignment.center,
         children: [
           if (widget.glowing)
-            const Positioned.fill(
-                key: ValueKey('glow'), child: ResonanceGlow()),
-          Positioned.fill(
+            onHead(key: const ValueKey('glow'), child: const ResonanceGlow()),
+          onHead(
             key: const ValueKey('ripple'),
             child: CustomPaint(painter: _RipplePainter(_ripple, widget.color)),
           ),
-          ScaleTransition(
-            scale: TweenSequence([
-              TweenSequenceItem(tween: Tween(begin: 1.0, end: 1.16), weight: 10),
-              TweenSequenceItem(tween: Tween(begin: 1.16, end: 1.0), weight: 12),
-              TweenSequenceItem(tween: Tween(begin: 1.0, end: 1.1), weight: 10),
-              TweenSequenceItem(tween: Tween(begin: 1.1, end: 1.0), weight: 14),
-              TweenSequenceItem(tween: ConstantTween(1.0), weight: 54),
-            ]).animate(_ripple),
-            child: Container(
-              width: 58,
-              height: 58,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(color: t.islandSolid, width: 3),
-                // 左上受光、右下背光，形成球面立体感。
-                gradient: RadialGradient(
-                  center: const Alignment(-0.45, -0.55),
-                  radius: 1.1,
-                  colors: [
-                    Color.lerp(widget.color, Colors.white, 0.45)!,
-                    widget.color,
-                    Color.lerp(widget.color, Colors.black, 0.18)!,
-                  ],
-                  stops: const [0, 0.55, 1],
+          Positioned.fill(
+            child: ScaleTransition(
+              // 以尖端为支点跳动，始终指着坐标点。
+              alignment: switch (widget.stand) {
+                _BubbleStand.above => Alignment.bottomCenter,
+                _BubbleStand.below => Alignment.topCenter,
+                _BubbleStand.none => Alignment.center,
+              },
+              scale: TweenSequence([
+                TweenSequenceItem(
+                    tween: Tween(begin: 1.0, end: 1.16), weight: 10),
+                TweenSequenceItem(
+                    tween: Tween(begin: 1.16, end: 1.0), weight: 12),
+                TweenSequenceItem(
+                    tween: Tween(begin: 1.0, end: 1.1), weight: 10),
+                TweenSequenceItem(
+                    tween: Tween(begin: 1.1, end: 1.0), weight: 14),
+                TweenSequenceItem(tween: ConstantTween(1.0), weight: 54),
+              ]).animate(_ripple),
+              child: CustomPaint(
+                painter: _DropPainter(
+                  color: widget.color,
+                  border: t.islandSolid,
+                  stand: widget.stand,
                 ),
-                boxShadow: [
-                  BoxShadow(
-                    color: widget.color.withValues(alpha: 0.38),
-                    blurRadius: 18,
-                    offset: const Offset(0, 8),
+                child: Padding(
+                  padding: EdgeInsets.only(
+                      top: headTop, bottom: below ? 0 : tip),
+                  child: Center(
+                    child: Text(
+                      widget.name,
+                      style: TextStyle(
+                          fontSize: 13,
+                          height: 1.2,
+                          fontWeight: FontWeight.w700,
+                          color: widget.onColor),
+                    ),
                   ),
-                ],
-              ),
-              child: Text(
-                widget.name,
-                style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w700,
-                    color: widget.onColor),
+                ),
               ),
             ),
           ),
           if (widget.badge case final badge?)
             Positioned(
-              right: -8,
-              bottom: -4,
+              // 角标避开尖端一侧，保持水滴轮廓完整。
+              right: -10,
+              top: widget.stand == _BubbleStand.above ? -4 : null,
+              bottom: widget.stand == _BubbleStand.above ? null : -4,
               child: Container(
-                width: 28,
-                height: 28,
+                width: 20,
+                height: 20,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
                   color: t.islandSolid,
                   shape: BoxShape.circle,
-                  boxShadow: [BoxShadow(color: t.shadow, blurRadius: 6)],
+                  boxShadow: [BoxShadow(color: t.shadow, blurRadius: 4)],
                 ),
                 child: Text(badge,
-                    style: const TextStyle(fontSize: 14, height: 1.2)),
+                    style: const TextStyle(fontSize: 10, height: 1.2)),
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// 水滴：圆头与尖端以切线相连，[stand] 决定尖端朝下、朝上或没有尖端。
+class _DropPainter extends CustomPainter {
+  _DropPainter({
+    required this.color,
+    required this.border,
+    required this.stand,
+  });
+
+  static const _borderWidth = 2.0;
+
+  final Color color;
+  final Color border;
+  final _BubbleStand stand;
+
+  /// 圆头半径为 [radius]、尖端距圆心 [reach] 的轮廓。
+  Path _outline(Offset center, double radius, double reach) {
+    final head = Rect.fromCircle(center: center, radius: radius);
+    if (stand == _BubbleStand.none) return Path()..addOval(head);
+    final down = stand == _BubbleStand.above;
+    final axis = down ? math.pi / 2 : -math.pi / 2;
+    final tangent = math.acos(radius / reach);
+    return Path()
+      ..moveTo(center.dx, center.dy + (down ? reach : -reach))
+      ..arcTo(head, axis + tangent, 2 * (math.pi - tangent), false)
+      ..close();
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final radius = size.width / 2;
+    final center = Offset(radius,
+        stand == _BubbleStand.below ? size.height - radius : radius);
+    final reach = size.height - radius;
+    final outer = _outline(center, radius, reach);
+    // 绕圆心等比缩小，描边处处等宽。
+    final inner = (radius - _borderWidth) / radius;
+    canvas
+      ..drawPath(
+        outer.shift(const Offset(0, 3)),
+        Paint()
+          ..color = color.withValues(alpha: 0.38)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5),
+      )
+      ..drawPath(outer, Paint()..color = border)
+      ..drawPath(
+        _outline(center, radius * inner, reach * inner),
+        Paint()
+          // 左上受光、右下背光，形成球面立体感。
+          ..shader = RadialGradient(
+            center: const Alignment(-0.45, -0.55),
+            radius: 1.1,
+            colors: [
+              Color.lerp(color, Colors.white, 0.45)!,
+              color,
+              Color.lerp(color, Colors.black, 0.18)!,
+            ],
+            stops: const [0, 0.55, 1],
+          ).createShader(Rect.fromCircle(center: center, radius: radius)),
       );
+  }
+
+  @override
+  bool shouldRepaint(_DropPainter old) =>
+      old.color != color || old.border != border || old.stand != stand;
 }
 
 class _RipplePainter extends CustomPainter {
