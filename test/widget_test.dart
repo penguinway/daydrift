@@ -1763,6 +1763,85 @@ void main() {
   });
 
   group('我们', () {
+    Future<void> openAppPicker(WidgetTester tester) async {
+      final add = find.byKey(const ValueKey('add-blocked'));
+      await tester.scrollUntilVisible(add, 200,
+          scrollable: find.byType(Scrollable).last);
+      await tapCentered(tester, add);
+    }
+
+    testWidgets('按需读取本机应用，按名称和包名搜索，添加后显示名称并过滤重复项', (tester) async {
+      var reads = 0;
+      const apps = {
+        'com.example.music': '音乐盒',
+        'com.example.news': '今日新闻',
+        'com.unionpay': '云闪付',
+      };
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel('com.ufomiao.love_time/presence'),
+        (call) async {
+          if (call.method == 'getLaunchableApps') {
+            reads++;
+            return apps;
+          }
+          if (call.method == 'getAppName') return apps[call.arguments];
+          return null;
+        },
+      );
+      await pumpApp(tester);
+      await openTab(tester, '我们');
+      expect(reads, 0);
+      await openAppPicker(tester);
+      expect(find.text('com.unionpay'), findsNothing);
+      expect(find.text('今日新闻'), findsOneWidget);
+
+      final search = find.widgetWithText(TextField, '搜索应用名或包名');
+      await tester.enterText(search, ' 新闻 ');
+      await tester.pumpAndSettle();
+      expect(find.text('今日新闻'), findsOneWidget);
+      expect(find.text('音乐盒'), findsNothing);
+      await tester.enterText(search, 'MUSIC');
+      await tester.pumpAndSettle();
+      expect(find.text('今日新闻'), findsNothing);
+      expect(reads, 1);
+      await tester.tap(find.text('音乐盒'));
+      await tester.pumpAndSettle();
+      expect(presence._value.settings.blockedPackages,
+          {...PresenceSettings.defaultBlockedPackages, 'com.example.music'});
+      expect(find.widgetWithText(InputChip, '音乐盒'), findsOneWidget);
+
+      await openAppPicker(tester);
+      expect(reads, 2);
+      expect(find.text('com.example.music'), findsNothing);
+      expect(find.text('今日新闻'), findsOneWidget);
+    });
+
+    testWidgets('读取应用失败时保留常用应用和手动输入，可重试', (tester) async {
+      var reads = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel('com.ufomiao.love_time/presence'),
+        (call) async {
+          if (call.method != 'getLaunchableApps') return null;
+          if (++reads == 1) throw PlatformException(code: 'collect_failed');
+          return {'com.example.camera': '相机'};
+        },
+      );
+      await pumpApp(tester);
+      await openTab(tester, '我们');
+      await openAppPicker(tester);
+      expect(find.textContaining('无法读取应用列表'), findsOneWidget);
+      expect(find.text('微信'), findsOneWidget);
+      expect(find.text('手动输入包名'), findsOneWidget);
+      await tester.tap(find.text('重试'));
+      await tester.pumpAndSettle();
+      expect(find.text('相机'), findsOneWidget);
+      expect(find.text('微信'), findsNothing);
+      expect(presence._value.settings.blockedPackages,
+          PresenceSettings.defaultBlockedPackages);
+    });
+
     testWidgets('生成配对码与输入配对码', (tester) async {
       await pumpApp(tester,
           state: const PresenceState(serverUrl: 'https://example.com'));

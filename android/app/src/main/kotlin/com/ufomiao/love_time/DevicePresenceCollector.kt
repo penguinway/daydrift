@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.location.LocationManager
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -18,6 +19,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.os.Process
 import android.view.inputmethod.InputMethodManager
+import java.text.Collator
 
 /** 前台应用会话：[sinceMs] 为本次连续使用的起点。 */
 data class ForegroundSession(val packageName: String, val sinceMs: Long)
@@ -164,15 +166,30 @@ class DevicePresenceCollector(context: Context) {
         }
     }
 
-    private fun launcherPackages(): Set<String> {
-        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+    private fun mainActivities(category: String): List<ResolveInfo> {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(category)
         val pm = context.packageManager
-        val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            pm.queryIntentActivities(home, PackageManager.ResolveInfoFlags.of(0))
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0))
         } else {
             @Suppress("DEPRECATION")
-            pm.queryIntentActivities(home, 0)
+            pm.queryIntentActivities(intent, 0)
         }
+    }
+
+    /** 仅供本机敏感应用选择器使用。一个应用可能有多个桌面入口。 */
+    fun launchableApps(): Map<String, String> {
+        val pm = context.packageManager
+        val collator = Collator.getInstance()
+        return mainActivities(Intent.CATEGORY_LAUNCHER)
+            .distinctBy { it.activityInfo.packageName }
+            .map { it.activityInfo.packageName to it.activityInfo.applicationInfo.loadLabel(pm).toString() }
+            .sortedWith(compareBy(collator) { it.second })
+            .toMap()
+    }
+
+    private fun launcherPackages(): Set<String> {
+        val resolved = mainActivities(Intent.CATEGORY_HOME)
         // 系统设置带有负优先级的 FallbackHome，它不是桌面，不能把「设置」也过滤掉。
         return resolved.filter { it.priority >= 0 }.map { it.activityInfo.packageName }.toSet()
     }
@@ -182,7 +199,7 @@ class DevicePresenceCollector(context: Context) {
         return SYSTEM_OVERLAYS + ime.enabledInputMethodList.map { it.packageName }
     }
 
-    private fun appName(packageName: String): String {
+    fun appName(packageName: String): String {
         val pm = context.packageManager
         return try {
             val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

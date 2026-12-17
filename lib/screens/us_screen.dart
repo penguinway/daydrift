@@ -508,6 +508,13 @@ class _PrivacyCard extends ConsumerWidget {
   }
 }
 
+// 列表只在选择面板打开期间保留。展示已有名单时只查对应的应用名。
+final _launchableAppsProvider =
+    FutureProvider.autoDispose<Map<String, String>?>(
+        (ref) => ref.watch(companionChannelProvider).getLaunchableApps());
+final _appNameProvider = FutureProvider.autoDispose.family<String?, String>(
+    (ref, package) => ref.watch(companionChannelProvider).getAppName(package));
+
 class _BlockedAppsCard extends ConsumerWidget {
   const _BlockedAppsCard({required this.state});
 
@@ -547,51 +554,17 @@ class _BlockedAppsCard extends ConsumerWidget {
       );
 
   Future<void> _add(BuildContext context, WidgetRef ref) async {
-    final blocked = state.settings.blockedPackages;
-    final current = state.device?.packageName;
-    // 当前应用排在最前，便于直接加入。
-    final candidates = {
-      ?current: state.device?.appName ?? current,
-      ..._names,
-    }..removeWhere((package, _) => blocked.contains(package));
-
-    const custom = '';
     final picked = await showIslandSheet<String>(
       context,
-      builder: (context) => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text('选择要保护的应用',
-              style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w600,
-                  color: SoftIsland.of(context).ink)),
-          const SizedBox(height: 16),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final MapEntry(key: package, value: name)
-                  in candidates.entries)
-                ActionChip(
-                  label: Text(name),
-                  onPressed: () => Navigator.pop(context, package),
-                ),
-              ActionChip(
-                label: const Text('输入包名'),
-                avatar: const Icon(Icons.edit_rounded, size: 16),
-                onPressed: () => Navigator.pop(context, custom),
-              ),
-            ],
-          ),
-        ],
+      builder: (_) => _AppPicker(
+        blocked: state.settings.blockedPackages,
+        device: state.device,
       ),
     );
     if (picked == null || !context.mounted) return;
 
     var package = picked;
-    if (picked == custom) {
+    if (picked.isEmpty) {
       final input = await showIslandInput(context,
           title: '输入应用包名', hint: '例如 com.example.app');
       if (input == null || input.isEmpty || !context.mounted) return;
@@ -616,7 +589,13 @@ class _BlockedAppsCard extends ConsumerWidget {
           children: [
             for (final package in state.settings.blockedPackages)
               InputChip(
-                label: Text(_names[package] ?? package),
+                label: Text(
+                  _names[package] ??
+                      ref.watch(_appNameProvider(package)).valueOrNull ??
+                      package,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
                 deleteIcon: const Icon(Icons.close_rounded, size: 16),
                 deleteButtonTooltipMessage: '移出敏感应用',
                 onDeleted: () => _update(context, ref,
@@ -628,6 +607,109 @@ class _BlockedAppsCard extends ConsumerWidget {
               onPressed: () => _add(context, ref),
             ),
           ],
+        ),
+      ],
+    );
+  }
+}
+
+class _AppPicker extends ConsumerStatefulWidget {
+  const _AppPicker({required this.blocked, required this.device});
+
+  final Set<String> blocked;
+  final DevicePresence? device;
+
+  @override
+  ConsumerState<_AppPicker> createState() => _AppPickerState();
+}
+
+class _AppPickerState extends ConsumerState<_AppPicker> {
+  String _query = '';
+
+  Widget _appList(Map<String, String> apps) {
+    final current = widget.device?.packageName;
+    final matches = {
+      ?current: widget.device?.appName ?? current,
+      ...apps,
+    }.entries.where((app) {
+      return !widget.blocked.contains(app.key) &&
+          (app.value.toLowerCase().contains(_query) ||
+              app.key.toLowerCase().contains(_query));
+    }).toList();
+    if (matches.isEmpty) {
+      return Center(child: _Note(_query.isEmpty ? '列表中的应用都已添加' : '没有匹配的应用'));
+    }
+    return ListView.builder(
+      key: ValueKey(_query),
+      padding: EdgeInsets.zero,
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      itemCount: matches.length,
+      itemBuilder: (context, index) {
+        final app = matches[index];
+        return ListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(app.value, maxLines: 1, overflow: TextOverflow.ellipsis),
+          subtitle: Text(app.key, maxLines: 1, overflow: TextOverflow.ellipsis),
+          trailing: Icon(Icons.add_rounded, color: SoftIsland.of(context).berry),
+          onTap: () => Navigator.pop(context, app.key),
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = SoftIsland.of(context);
+    final apps = ref.watch(_launchableAppsProvider);
+    final available = apps.valueOrNull;
+    final fallback = available == null || available.isEmpty;
+    final height = MediaQuery.sizeOf(context).height -
+        MediaQuery.viewInsetsOf(context).bottom;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text('选择要保护的应用',
+            style: TextStyle(
+                fontSize: 18, fontWeight: FontWeight.w600, color: t.ink)),
+        const SizedBox(height: 4),
+        const _Note('应用列表仅在本机使用，不会上传。'),
+        const SizedBox(height: 12),
+        TextField(
+          autocorrect: false,
+          decoration: InputDecoration(
+            prefixIcon: const Icon(Icons.search_rounded),
+            hintText: '搜索应用名或包名',
+            fillColor: t.well,
+          ),
+          onChanged: (value) =>
+              setState(() => _query = value.trim().toLowerCase()),
+        ),
+        if (!apps.isLoading && fallback)
+          Row(
+            children: [
+              Expanded(
+                child: _Note(available == null
+                    ? '无法读取应用列表，已显示常用应用。'
+                    : '未读取到可启动的应用，已显示常用应用。'),
+              ),
+              TextButton(
+                onPressed: () => ref.invalidate(_launchableAppsProvider),
+                child: const Text('重试'),
+              ),
+            ],
+          ),
+        SizedBox(
+          height: (height - 310).clamp(120.0, 420.0),
+          child: apps.isLoading
+              ? const Center(child: CircularProgressIndicator())
+              : _appList(fallback ? _BlockedAppsCard._names : available),
+        ),
+        Center(
+          child: TextButton(
+            onPressed: () => Navigator.pop(context, ''),
+            child: const Text('手动输入包名'),
+          ),
         ),
       ],
     );

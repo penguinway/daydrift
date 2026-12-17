@@ -89,7 +89,7 @@
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
         </intent>
-        <!-- 读取前台应用名称 -->
+        <!-- 读取前台应用名称，并在添加敏感应用时列出可从桌面启动的应用 -->
         <intent>
             <action android:name="android.intent.action.MAIN"/>
             <category android:name="android.intent.category.LAUNCHER"/>

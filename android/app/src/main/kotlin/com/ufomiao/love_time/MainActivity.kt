@@ -78,7 +78,8 @@ internal object PresenceEngine {
 /**
  * 与 Dart 通信的通道。
  *
- * Dart → 原生：getDevicePresence、getForegroundApp、checkPermissions、openPermissionSettings(type)、
+ * Dart → 原生：getDevicePresence、getForegroundApp、getLaunchableApps、getAppName(packageName)、
+ * checkPermissions、openPermissionSettings(type)、
  * startCompanion(title, text)、stopCompanion、updateCompanion(title, text)、
  * setCompanionMode(mode, durationMs)、pauseCompanion(durationMs)、resumeCompanion、getCompanionState。
  *
@@ -118,6 +119,8 @@ internal object PresenceChannel {
     ) {
         when (call.method) {
             "getDevicePresence" -> inBackground(result) { collector.snapshot() }
+            "getLaunchableApps" -> inBackground(result) { collector.launchableApps() }
+            "getAppName" -> inBackground(result) { collector.appName(call.arguments as String) }
             "getForegroundApp" -> inBackground(result) {
                 if (collector.screenState() == DevicePresenceCollector.SCREEN_ON) {
                     collector.foregroundApp()

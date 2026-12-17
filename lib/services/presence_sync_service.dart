@@ -708,6 +708,15 @@ class CompanionChannel {
     return map == null ? null : DevicePresence.fromMap(map);
   }
 
+  /// 仅在选择敏感应用时查询，按显示名称排序，键为包名。
+  Future<Map<String, String>?> getLaunchableApps() async {
+    final map = await _invoke<Map<Object?, Object?>>('getLaunchableApps');
+    return map?.cast<String, String>();
+  }
+
+  Future<String?> getAppName(String package) =>
+      _invoke<String>('getAppName', package);
+
   Future<CompanionState?> getState() => _state('getCompanionState');
 
   Future<CompanionState?> pause(Duration duration) =>
