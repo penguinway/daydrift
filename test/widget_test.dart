@@ -481,6 +481,8 @@ void main() {
           tester.getRect(find.byKey(const ValueKey('bubble-partner')));
       final me = tester.getRect(find.byKey(const ValueKey('bubble-me')));
       expect(partner.overlaps(me), isFalse);
+      // 两枚水滴的尖端落在同一坐标点。
+      expect(partner.bottom, closeTo(me.top, 0.01));
     });
 
     testWidgets('重建界面复用瓦片加载器，切换底图时才更换', (tester) async {
