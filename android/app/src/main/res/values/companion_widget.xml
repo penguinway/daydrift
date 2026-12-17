@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 「晨雾瓷白」，与 soft_island_theme.dart 的日间配色一致。 -->
+    <color name="companion_widget_island">#FFFFFF</color>
+    <color name="companion_widget_glow">#FBE9EC</color>
+    <color name="companion_widget_hairline">#14181A20</color>
+    <color name="companion_widget_berry">#E85D75</color>
+    <color name="companion_widget_ink">#181A20</color>
+    <color name="companion_widget_ink_soft">#6C7280</color>
+    <color name="companion_widget_danger">#C93A3A</color>
+
+    <string name="companion_widget_name">时光 · 此刻</string>
+    <string name="companion_widget_description">TA 的状态、你们的距离，和最近的纪念日</string>
+    <string name="companion_widget_label">TA 的此刻</string>
+
+    <string name="companion_widget_empty">还没有数据</string>
+    <string name="companion_widget_empty_hint">打开应用后显示</string>
+    <string name="companion_widget_unpaired">还没有和 TA 配对</string>
+    <string name="companion_widget_unpaired_hint">点按打开应用</string>
+    <string name="companion_widget_waiting">正在等待 TA 的消息</string>
+    <string name="companion_widget_paused">TA 暂停了分享</string>
+    <string name="companion_widget_expired">状态已过期</string>
+    <string name="companion_widget_updated">更新于 %1$s</string>
+
+    <string name="companion_widget_no_event">纪念日会显示在这里</string>
+    <string name="companion_widget_event_since">已经</string>
+    <string name="companion_widget_event_until">还有</string>
+    <string name="companion_widget_event_is">就是</string>
+    <string name="companion_widget_event_today">今天</string>
+    <!-- 数字必须在最前，单位会缩小显示。 -->
+    <string name="companion_widget_event_days">%1$d 天</string>
+</resources>

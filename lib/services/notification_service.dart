@@ -186,6 +186,28 @@ class NotificationService {
     };
   }
 
+  /// 回家护航通知。同一时间只关注一次行程，新的进展覆盖旧的。
+  Future<void> showTripAlert(String title, String body) => _runSafely(
+        '发送护航提醒',
+        () => _plugin.show(
+          _tripAlertId,
+          title,
+          body,
+          const NotificationDetails(
+            android: AndroidNotificationDetails(
+              'trip_guard',
+              '回家护航',
+              channelDescription: 'TA 的行程进展：出发、到达、超时与失联',
+              importance: Importance.high,
+              priority: Priority.high,
+            ),
+          ),
+        ),
+      );
+
+  /// 纪念日通知 ID 均为非负数，负数不会与其冲突。
+  static const _tripAlertId = -0x7DA7;
+
   Future<void> _schedule(ReminderPlan plan) async {
     await _plugin.zonedSchedule(
       plan.id,

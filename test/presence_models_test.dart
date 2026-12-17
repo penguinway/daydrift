@@ -27,6 +27,17 @@ const _home = SemanticPlace(
 LocationFix _fix(LatLng point, {double? accuracy = 20}) =>
     LocationFix(point: point, accuracy: accuracy, timestamp: DateTime(2026));
 
+Trip _trip({DateTime? startedAt, Duration eta = const Duration(minutes: 30)}) {
+  final start = (startedAt ?? DateTime.utc(2026)).toUtc();
+  return Trip(
+    id: 'trip-1',
+    status: TripStatus.active,
+    destination: '家',
+    startedAt: start,
+    etaAt: start.add(eta),
+  );
+}
+
 final _wechat = DevicePresence(
   screen: ScreenState.on,
   packageName: 'com.tencent.mm',
@@ -62,6 +73,9 @@ class _FakeServer {
   Completer<void>? presenceGate;
   bool revoked = false;
   bool gateway401 = false;
+
+  /// 模拟尚不认识 trip 的旧服务端。
+  bool rejectsTrip = false;
 
   String get url => 'http://127.0.0.1:${_http.port}';
 
@@ -106,6 +120,9 @@ class _FakeServer {
       case 'POST /api/presence':
         presence.add(jsonDecode(body) as Map<String, dynamic>);
         await presenceGate?.future;
+        if (rejectsTrip && presence.last.containsKey('trip')) {
+          return reply(400, {'error': 'invalid_presence'});
+        }
         final status = presenceStatuses.isEmpty ? 200 : presenceStatuses.removeAt(0);
         reply(status, status == 200 ? {'ok': true} : {'error': 'internal_error'});
       default:
@@ -466,6 +483,43 @@ void main() {
       await _until(() => server.presence.length == 3, '内容变化后上报');
     });
 
+    test('旧服务端拒收行程时给出提示，普通快照照常上报', () async {
+      await goOnline();
+      server.rejectsTrip = true;
+      final trip = _trip();
+      sync.report(PresenceSnapshot(battery: 50, trip: trip));
+      await _until(() => events.whereType<TripSupportChanged>().isNotEmpty, '识别旧服务端');
+      expect(events.whereType<TripSupportChanged>().single.supported, isFalse);
+      expect(server.presence.last, {'battery': 50, 'paused': false});
+
+      // 已知不支持后不再携带行程，内容未变也不重复上报。
+      final count = server.presence.length;
+      sync.report(PresenceSnapshot(battery: 50, trip: trip.withRemaining(100)));
+      await _settle();
+      expect(server.presence, hasLength(count));
+      sync.report(PresenceSnapshot(battery: 49, trip: trip));
+      await _until(() => server.presence.length == count + 1, '普通内容照常上报');
+      expect(server.presence.last, {'battery': 49, 'paused': false});
+
+      // 服务端升级后，强制上报会重新尝试。
+      server.rejectsTrip = false;
+      sync.report(PresenceSnapshot(battery: 49, trip: trip), force: true);
+      await _until(() => events.whereType<TripSupportChanged>().length == 2, '恢复支持');
+      expect(events.whereType<TripSupportChanged>().last.supported, isTrue);
+      expect(server.presence.last['trip'], trip.toWire());
+    });
+
+    test('内容已被确认过时，加上行程被拒也能识别', () async {
+      await goOnline();
+      server.rejectsTrip = true;
+      sync.report(const PresenceSnapshot(battery: 50));
+      await _until(() => server.presence.length == 1, '普通上报');
+      await _settle();
+      sync.report(PresenceSnapshot(battery: 50, trip: _trip()));
+      await _until(() => events.whereType<TripSupportChanged>().isNotEmpty, '识别旧服务端');
+      expect(events.whereType<TripSupportChanged>().single.supported, isFalse);
+    });
+
     test('上报串行且只保留最新一份', () async {
       await goOnline();
       final gate = server.presenceGate = Completer<void>();
@@ -518,6 +572,46 @@ void main() {
       await _settle();
       expect(server.sockets, hasLength(1));
       expect(server.sockets.single.closeCode, isNotNull);
+    });
+
+    test('上报途中销毁，不会残留重试定时器', () async {
+      // 用远大于其他计时器的退避时长，从区域内的计时器中辨认出重试定时器。
+      const retryBase = Duration(hours: 10);
+      final retries = <Timer>[];
+      await runZoned(
+        () async {
+          final service =
+              PresenceSyncService(PresenceRepository(), retryBase: retryBase);
+          await service.restore();
+
+          // 对照：未销毁时上报失败会安排重试，销毁时取消。
+          server.presenceStatuses.add(500);
+          service.report(const PresenceSnapshot(battery: 50));
+          await _until(() => retries.length == 1, '安排重试');
+
+          final gate = server.presenceGate = Completer<void>();
+          service.report(const PresenceSnapshot(battery: 49));
+          await _until(() => server.presence.length == 2, '请求在途');
+          service.dispose();
+          await _settle();
+          gate.complete();
+          await _settle();
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) {
+            final timer = parent.createTimer(zone, duration, callback);
+            if (duration > retryBase ~/ 2) retries.add(timer);
+            return timer;
+          },
+        ),
+      );
+      addTearDown(() {
+        for (final timer in retries) {
+          timer.cancel();
+        }
+      });
+      expect(retries, hasLength(1));
+      expect(retries.single.isActive, isFalse);
     });
 
     test('连接途中解绑，不会留下旧连接', () async {
@@ -601,9 +695,15 @@ void main() {
     late List<MethodCall> calls;
     int? nativePausedUntil;
     var battery = 80;
+    var companionRunning = true;
+    String? foregroundPackage;
+    // 以真实时间为起点，通过偏移推进，原生侧的暂停时间仍可比较。
+    var offset = Duration.zero;
+    DateTime now() => DateTime.now().add(offset);
+    late List<String> alerts;
 
     Map<String, Object?> nativeState() => {
-          'running': true,
+          'running': companionRunning,
           'paused': nativePausedUntil != null,
           'pausedUntil': nativePausedUntil,
         };
@@ -617,13 +717,24 @@ void main() {
 
     Map<String, Object?> presence() => {
           'screenState': 'on',
-          'foregroundApp': null,
+          'foregroundApp': foregroundPackage == null
+              ? null
+              : {'packageName': foregroundPackage, 'appName': '应用'},
           'battery': {'level': battery, 'charging': false},
           'audio': {'ringerMode': 'normal', 'headphones': 'none'},
           'usagePermission': true,
+          'timestamp': now().millisecondsSinceEpoch,
         };
 
     PresenceState state() => container.read(presenceProvider).requireValue;
+
+    List<Override> overrides() => [
+          locationEngineProvider.overrideWithValue(engine),
+          presenceClockProvider.overrideWithValue(now),
+          presenceTickProvider.overrideWithValue(const Duration(milliseconds: 10)),
+          tripNotifierProvider
+              .overrideWithValue((title, body) async => alerts.add(title)),
+        ];
 
     setUp(() async {
       HttpOverrides.global = null;
@@ -632,6 +743,10 @@ void main() {
       calls = [];
       nativePausedUntil = null;
       battery = 80;
+      companionRunning = true;
+      foregroundPackage = null;
+      offset = Duration.zero;
+      alerts = [];
       messenger.setMockMethodCallHandler(channel, (call) async {
         calls.add(call);
         switch (call.method) {
@@ -651,12 +766,12 @@ void main() {
         }
       });
       _mockPrefs(server.url, partnerId: 'partner-1');
-      container = ProviderContainer(
-        overrides: [locationEngineProvider.overrideWithValue(engine)],
-      );
+      container = ProviderContainer(overrides: overrides());
     });
 
     tearDown(() async {
+      // 等在途请求结束；dio 在请求刚发出时被强制关闭会抛出未捕获的异常。
+      await _settle();
       container.dispose();
       await server.stop();
       messenger.setMockMethodCallHandler(channel, null);
@@ -666,7 +781,10 @@ void main() {
       container.listen(presenceProvider, (_, _) {});
       await container.read(presenceProvider.future);
       await _until(
-        () => server.sockets.isNotEmpty && engine.active != null && server.presence.isNotEmpty,
+        () =>
+            state().connection == SyncConnection.online &&
+            engine.active != null &&
+            server.presence.isNotEmpty,
         '开始分享',
       );
     }
@@ -739,7 +857,9 @@ void main() {
       container.listen(presenceProvider, (_, _) {});
       await container.read(presenceProvider.future);
       await _until(() => server.presence.isNotEmpty, '上报暂停');
-      expect(server.presence.single, {'paused': true});
+      // 建立连接后会再确认一次，因此可能不止一份。
+      await _settle();
+      expect(server.presence, everyElement({'paused': true}));
       expect(engine.rates, isEmpty);
       expect(calls.map((c) => c.method), isNot(contains('getDevicePresence')));
     });
@@ -801,6 +921,335 @@ void main() {
       binding.handleAppLifecycleStateChanged(AppLifecycleState.detached);
       await _until(() => engine.rates.length == 2, '重新订阅');
       binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    });
+
+    test('看台晚于首批快照启动时补刷摘要', () async {
+      companionRunning = false;
+      await start();
+      server.push('presence_update', {
+        'battery': 66,
+        'updatedAt': now().toUtc().toIso8601String(),
+      });
+      await _until(() => state().partner != null, '收到快照');
+      List<Object?> summaries() => [
+            for (final call in calls)
+              if (call.method == 'updateCompanion') (call.arguments as Map)['text'],
+          ];
+      expect(summaries(), isEmpty);
+
+      companionRunning = true;
+      await emit('onCompanionState', nativeState());
+      await _until(() => summaries().isNotEmpty, '补刷摘要');
+      expect(summaries(), ['电量 66%']);
+    });
+
+    // === 默契同频与见面 ===
+
+    PresenceNotifier notifier() => container.read(presenceProvider.notifier);
+
+    void pushPartner(Map<String, dynamic> data) => server.push('presence_update', {
+          ...data,
+          'updatedAt': now().toUtc().toIso8601String(),
+        });
+
+    LocationFix fixAt(LatLng point, {double accuracy = 20}) =>
+        LocationFix(point: point, accuracy: accuracy, timestamp: now());
+
+    Future<void> useSettings(PrivacyLevel level) => notifier().updateSettings((s) =>
+        s.copyWith(locationPrivacy: level, appPrivacy: level, places: [_home]));
+
+    test('双方使用同一应用时同频，快照过期后自动失效', () async {
+      foregroundPackage = 'tv.danmaku.bili';
+      await start();
+      await useSettings(PrivacyLevel.exact);
+      pushPartner({
+        'packageName': 'tv.danmaku.bili', 'appName': 'B', //
+        'screenOn': true, 'locked': false,
+      });
+      await _until(() => state().inSync, '同频');
+      offset += const Duration(minutes: 8);
+      await _until(() => !state().inSync, '过期失效');
+    });
+
+    test('相伴 15 分钟后提示一次，重启后不重复', () async {
+      await start();
+      await useSettings(PrivacyLevel.exact);
+      Future<void> together() async {
+        final fix = fixAt(_beijing);
+        engine.active!.add(fix);
+        pushPartner({'latitude': 39.915, 'longitude': 116.404, 'accuracy': 20});
+        await _until(
+          () =>
+              state().myFix?.timestamp == fix.timestamp &&
+              !(state().partner?.updatedAt?.isBefore(fix.timestamp) ?? true),
+          '双方位置更新',
+        );
+      }
+
+      // 步进小于定位有效期，否则恰在边界上的计时回调会让连续时长清零。
+      for (var i = 0; i < 4; i++) {
+        await together();
+        offset += const Duration(minutes: 4);
+        expect(state().encounter, isNull);
+      }
+      await together();
+      await _until(() => state().encounter != null, '见面提示');
+      expect(now().difference(state().encounter!).inMinutes, 16);
+
+      // 未确认的提示可以恢复，确认后不再出现。
+      container.dispose();
+      engine.active = null;
+      container = ProviderContainer(overrides: overrides());
+      await start();
+      expect(state().encounter, isNotNull);
+      await notifier().clearEncounter();
+      for (var i = 0; i < 5; i++) {
+        await together();
+        expect(state().distanceMeters, 0);
+        offset += const Duration(minutes: 4);
+      }
+      expect(state().encounter, isNull);
+    });
+
+    // === 回家护航 ===
+
+    const far = LatLng(39.945, 116.404);
+
+    Future<void> startTrip([PrivacyLevel level = PrivacyLevel.exact]) async {
+      await start();
+      await useSettings(level);
+      await notifier()
+          .startTrip(placeId: 'home', expected: const Duration(minutes: 30));
+      await _until(() => server.presence.last['trip'] != null, '上报行程');
+      await _until(() => engine.rates.last == LocationRate.active && engine.active != null, '高频定位');
+    }
+
+    Map<String, dynamic>? lastTrip() =>
+        server.presence.last['trip'] as Map<String, dynamic>?;
+
+    Future<TripRecord?> savedTrip() => PresenceRepository().loadTrip();
+
+    for (final level in [PrivacyLevel.hidden, PrivacyLevel.fuzzy]) {
+      test('位置为${level.label}时，行程中不上报精确坐标', () async {
+        await startTrip(level);
+        for (var i = 0; i < 4; i++) {
+          final point = LatLng(39.94512 - i * 0.00321, 116.40434);
+          engine.active!.add(fixAt(point));
+          await _until(() => state().myFix?.point == point, '本机定位');
+          await _settle();
+          offset += const Duration(minutes: 1);
+        }
+        await _until(() => lastTrip()?['remainingMeters'] != null, '上报剩余距离');
+        for (final body in server.presence) {
+          final trip = body['trip'] as Map<String, dynamic>?;
+          if (trip != null) {
+            expect(trip.keys, unorderedEquals([
+              'id', 'status', 'destination', 'startedAt', //
+              'etaAt', 'remainingMeters', 'endedAt',
+            ]));
+            expect((trip['remainingMeters'] as int? ?? 0) % 100, 0);
+          }
+        }
+        // 切换粒度之前的上报与行程无关，只看行程开始后的内容。
+        final during = server.presence.where((b) => b['trip'] != null);
+        for (final body in during) {
+          if (level == PrivacyLevel.hidden) {
+            for (final key in ['latitude', 'longitude', 'accuracy', 'place']) {
+              expect(body, isNot(contains(key)));
+            }
+          } else if (body['latitude'] != null) {
+            expect(body['accuracy'], 1000);
+            final latitude = body['latitude'] as double;
+            expect(latitude, double.parse(latitude.toStringAsFixed(2)));
+            expect(body['longitude'], 116.4);
+          }
+        }
+        await notifier().cancelTrip();
+        if (level == PrivacyLevel.hidden) {
+          await _until(() => engine.active == null, '结束后停止定位');
+        }
+      });
+    }
+
+    test('到达后自动结束，粗略或过期的定位不算到达，终态 12 小时后清除', () async {
+      await startTrip();
+      engine.active!.add(fixAt(_beijing, accuracy: 400));
+      await _settle();
+      expect(state().tripPhase, TripPhase.ongoing);
+      engine.active!.add(LocationFix(
+        point: _beijing,
+        accuracy: 10,
+        timestamp: now().subtract(const Duration(minutes: 10)),
+      ));
+      await _settle();
+      expect(state().tripPhase, TripPhase.ongoing);
+
+      engine.active!.add(fixAt(_beijing));
+      await _until(() => lastTrip()?['status'] == 'arrived', '上报到达');
+      expect(lastTrip()!['endedAt'], isNotNull);
+      expect(state().tripPhase, TripPhase.arrived);
+      expect((await savedTrip())!.trip.status, TripStatus.arrived);
+
+      offset += const Duration(hours: 12, minutes: 1);
+      await _until(() => state().trip == null, '清除终态');
+      await _until(() => !server.presence.last.containsKey('trip'), '清除上报');
+      expect(await savedTrip(), isNull);
+    });
+
+    test('超时不会自动判为到达', () async {
+      await startTrip();
+      offset += const Duration(minutes: 31);
+      await _until(() => state().tripPhase == TripPhase.overdue, '超时');
+      await _until(() => server.presence.length > 2, '继续上报');
+      await _settle();
+      expect(state().trip!.status, TripStatus.active);
+      expect(lastTrip()!['status'], 'active');
+    });
+
+    test('行程中内容不变也每 5 分钟强制上报', () async {
+      await startTrip();
+      await _settle();
+      final count = server.presence.length;
+      offset += const Duration(minutes: 4);
+      await _settle();
+      expect(server.presence, hasLength(count));
+      offset += const Duration(minutes: 1, seconds: 1);
+      await _until(() => server.presence.length == count + 1, '强制上报');
+      await _settle();
+      expect(server.presence, hasLength(count + 1));
+    });
+
+    test('取消后对方看到已取消，可以再次发起', () async {
+      await startTrip();
+      final first = state().trip!.id;
+      await expectLater(
+        notifier().startTrip(placeId: 'home', expected: const Duration(minutes: 5)),
+        throwsA(isA<PresenceException>()),
+      );
+      await notifier().cancelTrip();
+      await _until(() => lastTrip()?['status'] == 'cancelled', '上报取消');
+      expect(lastTrip()!['remainingMeters'], isNull);
+      // 已取消后到家也不会变成到达。
+      engine.active?.add(fixAt(_beijing));
+      await _settle();
+      expect(state().tripPhase, TripPhase.cancelled);
+      await notifier().startTrip(placeId: 'home', expected: const Duration(minutes: 5));
+      expect(state().trip!.id, isNot(first));
+    });
+
+    test('暂停分享即结束行程，恢复后也不会显示已到达', () async {
+      await startTrip();
+      engine.active!.add(fixAt(far));
+      await _settle();
+      nativePausedUntil = now().add(const Duration(hours: 1)).millisecondsSinceEpoch;
+      await emit('onCompanionState', nativeState());
+      await _until(() => server.presence.last['paused'] == true, '上报暂停');
+      expect(server.presence.last, {'paused': true});
+      expect(state().tripPhase, TripPhase.cancelled);
+      await expectLater(
+        notifier().startTrip(placeId: 'home', expected: const Duration(minutes: 5)),
+        throwsA(isA<PresenceException>()),
+      );
+
+      nativePausedUntil = null;
+      await emit('onCompanionState', nativeState());
+      await _until(() => lastTrip()?['status'] == 'cancelled', '恢复后为已取消');
+      expect(
+        server.presence.map((b) => (b['trip'] as Map?)?['status']),
+        isNot(contains('arrived')),
+      );
+    });
+
+    test('重启后恢复行程，暂停中重启则结束行程', () async {
+      await startTrip();
+      final id = state().trip!.id;
+      await _settle();
+      container.dispose();
+      engine.active = null;
+      container = ProviderContainer(overrides: overrides());
+      await start();
+      expect(state().trip!.id, id);
+      expect(state().tripPhase, TripPhase.ongoing);
+      await _until(() => engine.rates.last == LocationRate.active, '恢复高频定位');
+      engine.active!.add(fixAt(_beijing));
+      await _until(() => lastTrip()?['status'] == 'arrived', '恢复后仍能到达');
+
+      await notifier().startTrip(placeId: 'home', expected: const Duration(minutes: 5));
+      await _settle();
+      container.dispose();
+      engine.active = null;
+      nativePausedUntil = now().add(const Duration(hours: 1)).millisecondsSinceEpoch;
+      container = ProviderContainer(overrides: overrides());
+      container.listen(presenceProvider, (_, _) {});
+      await container.read(presenceProvider.future);
+      await _until(() => state().isPaused, '恢复为暂停');
+      expect(state().tripPhase, TripPhase.cancelled);
+      await _until(() => server.presence.last['paused'] == true, '上报暂停');
+      expect(server.presence.last, {'paused': true});
+      expect((await savedTrip())!.trip.status, TripStatus.cancelled);
+    });
+
+    test('解绑后清除行程', () async {
+      await startTrip();
+      await notifier().unpair();
+      await _until(() => state().trip == null, '清除行程');
+      await _settle();
+      expect(await savedTrip(), isNull);
+    });
+
+    test('旧服务端不支持行程时给出可读提示', () async {
+      server.rejectsTrip = true;
+      await start();
+      await useSettings(PrivacyLevel.exact);
+      await notifier()
+          .startTrip(placeId: 'home', expected: const Duration(minutes: 30));
+      await _until(() => state().tripError != null, '提示升级');
+      expect(state().tripError, contains('服务端需要升级'));
+      // 普通状态变化仍能送达。
+      battery = 42;
+      await emit('onDevicePresence', presence());
+      await _until(() => server.presence.last['battery'] == 42, '普通上报');
+      expect(server.presence.last, isNot(contains('trip')));
+      expect(state().connection, SyncConnection.online);
+    });
+
+    test('守护方：超时、失联与到达各通知一次，失联不显示为已到达', () async {
+      await start();
+      final trip = _trip(startedAt: now(), eta: const Duration(minutes: 10));
+      pushPartner({'trip': trip.toWire()});
+      await _until(() => alerts.length == 1, '出发通知');
+      expect(state().partnerTripPhase, TripPhase.ongoing);
+
+      offset += const Duration(minutes: 11);
+      await _until(() => state().partnerTripPhase == TripPhase.overdue, '超时');
+      // 先确认一段时间，避免刚恢复运行时误报。
+      await _settle();
+      expect(alerts, hasLength(1));
+      offset += const Duration(seconds: 91);
+      await _until(() => alerts.length == 2, '超时通知');
+
+      offset += const Duration(minutes: 4);
+      await _until(() => state().partnerTripPhase == TripPhase.lost, '失联');
+      await _settle();
+      offset += const Duration(seconds: 91);
+      await _until(() => alerts.length == 3, '失联通知');
+      expect(alerts.join(), isNot(contains('已到达')));
+
+      pushPartner({'trip': trip.ended(TripStatus.arrived, now()).toWire()});
+      await _until(() => alerts.length == 4, '到达通知');
+      expect(alerts.last, contains('已到达'));
+      expect(state().partnerTripPhase, TripPhase.arrived);
+
+      // 重启后收到同一份快照不再通知。
+      await _settle();
+      container.dispose();
+      engine.active = null;
+      container = ProviderContainer(overrides: overrides());
+      await start();
+      pushPartner({'trip': trip.ended(TripStatus.arrived, now()).toWire()});
+      await _until(() => state().partnerTripPhase == TripPhase.arrived, '恢复到达');
+      await _settle();
+      expect(alerts, hasLength(4));
     });
 
     test('解绑后清空对方数据并停止看台', () async {

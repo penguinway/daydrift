@@ -20,6 +20,14 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         PresenceEngine.activityCount++
         super.onCreate(savedInstanceState)
+        // 界面重建或从最近任务恢复时会带着旧 Intent，不能当作又点了一次小组件。
+        val fromHistory = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (savedInstanceState == null && !fromHistory) HomeWidgetChannel.onIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        HomeWidgetChannel.onIntent(intent)
     }
 
     override fun provideFlutterEngine(context: Context): FlutterEngine =
@@ -54,12 +62,14 @@ internal object PresenceEngine {
         FlutterEngine(appContext).also {
             engine = it
             PresenceChannel.attach(appContext, it.dartExecutor.binaryMessenger)
+            HomeWidgetChannel.attach(appContext, it.dartExecutor.binaryMessenger)
         }
     }
 
     fun releaseIfIdle() {
         if (activityCount > 0 || CompanionForegroundService.instance != null) return
         PresenceChannel.detach()
+        HomeWidgetChannel.detach()
         engine?.destroy()
         engine = null
     }

@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/theme/soft_island_theme.dart';
 import '../models/presence_models.dart';
+import '../providers/home_widget_provider.dart';
 import '../providers/presence_provider.dart';
 import 'home_screen.dart';
 import 'now_screen.dart';
@@ -24,12 +27,21 @@ class _MainShellState extends ConsumerState<MainShell> {
   ];
 
   int _index = 0;
+
+  /// 每次递增都会让「我们」页滚动到常去的地方。
+  int _placesRequest = 0;
   late final AppLifecycleListener _lifecycle;
+  late final StreamSubscription<void> _openNow;
 
   @override
   void initState() {
     super.initState();
     _lifecycle = AppLifecycleListener(onResume: _onResume);
+    // 开始监听时会补发冷启动的请求。
+    _openNow = ref
+        .read(homeWidgetServiceProvider)
+        .openNowRequests
+        .listen((_) => _openNowPage());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _syncPageVisible();
     });
@@ -38,6 +50,7 @@ class _MainShellState extends ConsumerState<MainShell> {
   @override
   void dispose() {
     _lifecycle.dispose();
+    _openNow.cancel();
     super.dispose();
   }
 
@@ -53,6 +66,18 @@ class _MainShellState extends ConsumerState<MainShell> {
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _index = index);
     _syncPageVisible();
+  }
+
+  /// 从桌面小组件进入：关闭盖在上面的子页与弹窗，露出「此刻」。
+  void _openNowPage() {
+    if (!mounted) return;
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    _select(1);
+  }
+
+  void _openPlaces() {
+    _placesRequest++;
+    _select(2);
   }
 
   void _syncPageVisible() =>
@@ -86,8 +111,8 @@ class _MainShellState extends ConsumerState<MainShell> {
 
     final pages = [
       const HomeScreen(),
-      NowScreen(onOpenPairing: () => _select(2)),
-      const UsScreen(),
+      NowScreen(onOpenPairing: () => _select(2), onOpenPlaces: _openPlaces),
+      UsScreen(placesRequest: _placesRequest),
     ];
     return Scaffold(
       extendBody: true,

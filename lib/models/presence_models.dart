@@ -332,6 +332,7 @@ class DevicePresence {
     this.silent,
     this.headphones,
     this.usagePermission = false,
+    this.sampledAt,
   });
 
   final ScreenState? screen;
@@ -344,11 +345,15 @@ class DevicePresence {
   final bool? headphones;
   final bool usagePermission;
 
+  /// 采集时刻，用于判断本机状态是否已过期。
+  final DateTime? sampledAt;
+
   factory DevicePresence.fromMap(Map<Object?, Object?> map) {
     final app = map['foregroundApp'] as Map<Object?, Object?>?;
     final battery = map['battery'] as Map<Object?, Object?>?;
     final audio = map['audio'] as Map<Object?, Object?>?;
     final since = app?['since'] as int?;
+    final sampled = map['timestamp'] as int?;
     final ringer = audio?['ringerMode'];
     final headphones = audio?['headphones'];
     return DevicePresence(
@@ -362,8 +367,185 @@ class DevicePresence {
       silent: ringer == null ? null : ringer == 'silent',
       headphones: headphones == null ? null : headphones != 'none',
       usagePermission: map['usagePermission'] == true,
+      sampledAt:
+          sampled == null ? null : DateTime.fromMillisecondsSinceEpoch(sampled),
     );
   }
+}
+
+enum TripStatus { active, arrived, cancelled }
+
+/// 行程相对于查看者的阶段，由 [tripPhase] 推导，不会上报。
+enum TripPhase {
+  ongoing('进行中'),
+  overdue('超时未到'),
+  lost('失去联系'),
+  arrived('已到达'),
+  cancelled('已取消');
+
+  const TripPhase(this.label);
+
+  final String label;
+}
+
+/// 「回家护航」行程中可以发给对方的部分，不含任何坐标。
+class Trip {
+  const Trip({
+    required this.id,
+    required this.status,
+    required this.destination,
+    required this.startedAt,
+    required this.etaAt,
+    this.remainingMeters,
+    this.endedAt,
+  });
+
+  final String id;
+  final TripStatus status;
+  final String destination;
+  final DateTime startedAt;
+  final DateTime etaAt;
+
+  /// 取整到 100 米的剩余距离；没有可用定位时为 null。
+  final int? remainingMeters;
+  final DateTime? endedAt;
+
+  bool get isActive => status == TripStatus.active;
+
+  Trip withRemaining(int? meters) => Trip(
+        id: id,
+        status: status,
+        destination: destination,
+        startedAt: startedAt,
+        etaAt: etaAt,
+        remainingMeters: meters,
+        endedAt: endedAt,
+      );
+
+  Trip ended(TripStatus status, DateTime at) => Trip(
+        id: id,
+        status: status,
+        destination: destination,
+        startedAt: startedAt,
+        etaAt: etaAt,
+        remainingMeters: status == TripStatus.arrived ? 0 : null,
+        endedAt: at,
+      );
+
+  /// 服务端要求七个字段全部出现，可空字段也须显式传 null。
+  Map<String, dynamic> toWire() => {
+        'id': id,
+        'status': status.name,
+        'destination': destination,
+        'startedAt': _utc(startedAt),
+        'etaAt': _utc(etaAt),
+        'remainingMeters': remainingMeters,
+        'endedAt': endedAt == null ? null : _utc(endedAt!),
+      };
+
+  factory Trip.fromWire(Map<String, dynamic> json) {
+    final endedAt = json['endedAt'] as String?;
+    return Trip(
+      id: json['id'] as String,
+      status: TripStatus.values.byName(json['status'] as String),
+      destination: json['destination'] as String,
+      startedAt: DateTime.parse(json['startedAt'] as String),
+      etaAt: DateTime.parse(json['etaAt'] as String),
+      remainingMeters: json['remainingMeters'] as int?,
+      endedAt: endedAt == null ? null : DateTime.parse(endedAt),
+    );
+  }
+
+  static String _utc(DateTime time) => DateTime.fromMillisecondsSinceEpoch(
+        time.millisecondsSinceEpoch,
+        isUtc: true,
+      ).toIso8601String();
+
+  Object get _content => (
+        id,
+        status,
+        destination,
+        startedAt.millisecondsSinceEpoch,
+        etaAt.millisecondsSinceEpoch,
+        remainingMeters,
+        endedAt?.millisecondsSinceEpoch,
+      );
+
+  @override
+  bool operator ==(Object other) => other is Trip && _content == other._content;
+
+  @override
+  int get hashCode => _content.hashCode;
+}
+
+/// 本机保存的行程。[place] 含目的地坐标，只存本机。
+class TripRecord {
+  const TripRecord({required this.trip, required this.place});
+
+  final Trip trip;
+  final SemanticPlace place;
+
+  TripRecord withTrip(Trip trip) => TripRecord(trip: trip, place: place);
+
+  Map<String, dynamic> toJson() =>
+      {'trip': trip.toWire(), 'place': place.toJson()};
+
+  factory TripRecord.fromJson(Map<String, dynamic> json) => TripRecord(
+        trip: Trip.fromWire(json['trip'] as Map<String, dynamic>),
+        place: SemanticPlace.fromJson(json['place'] as Map<String, dynamic>),
+      );
+}
+
+/// 见面提示的持久化状态，避免重启后重复提示。
+class EncounterMemory {
+  const EncounterMemory({this.promptedAt, this.departed = true, this.pending});
+
+  /// 上次提示的时间，用于冷却。
+  final DateTime? promptedAt;
+
+  /// 上次提示之后双方是否已经明确分开。
+  final bool departed;
+
+  /// 等待用户确认的见面时间。
+  final DateTime? pending;
+
+  EncounterMemory withoutPending() =>
+      EncounterMemory(promptedAt: promptedAt, departed: departed);
+
+  Map<String, dynamic> toJson() => {
+        'promptedAt': promptedAt?.millisecondsSinceEpoch,
+        'departed': departed,
+        'pending': pending?.millisecondsSinceEpoch,
+      };
+
+  factory EncounterMemory.fromJson(Map<String, dynamic> json) {
+    DateTime? time(String key) {
+      final ms = json[key] as int?;
+      return ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
+    }
+
+    return EncounterMemory(
+      promptedAt: time('promptedAt'),
+      departed: json['departed'] as bool,
+      pending: time('pending'),
+    );
+  }
+}
+
+/// 已为对方某次行程发过的通知，按行程 id 去重。
+class TripAlertMemory {
+  const TripAlertMemory({this.tripId, this.sent = const {}});
+
+  final String? tripId;
+  final Set<String> sent;
+
+  Map<String, dynamic> toJson() => {'tripId': tripId, 'sent': sent.toList()};
+
+  factory TripAlertMemory.fromJson(Map<String, dynamic> json) =>
+      TripAlertMemory(
+        tripId: json['tripId'] as String?,
+        sent: (json['sent'] as List<dynamic>).cast<String>().toSet(),
+      );
 }
 
 /// 双方之间传输的状态快照，字段与服务端 presence_update 对应。
@@ -382,6 +564,7 @@ class PresenceSnapshot {
     this.silent,
     this.headphones,
     this.paused = false,
+    this.trip,
     this.updatedAt,
   });
 
@@ -415,6 +598,9 @@ class PresenceSnapshot {
   final bool? headphones;
   final bool paused;
 
+  /// 回家护航行程，暂停时不携带。
+  final Trip? trip;
+
   /// 服务端收到快照的时间，仅对方的快照有值。
   final DateTime? updatedAt;
 
@@ -424,6 +610,7 @@ class PresenceSnapshot {
     DevicePresence? device,
     LocationFix? fix,
     SemanticPlace? place,
+    Trip? trip,
   }) {
     LatLng? point;
     double? accuracy;
@@ -479,8 +666,29 @@ class PresenceSnapshot {
       charging: device?.charging,
       silent: device?.silent,
       headphones: device?.headphones,
+      trip: trip,
     );
   }
+
+  /// 供不支持行程的旧服务端使用。
+  PresenceSnapshot withoutTrip() => trip == null
+      ? this
+      : PresenceSnapshot(
+          point: point,
+          accuracy: accuracy,
+          place: place,
+          packageName: packageName,
+          appName: appName,
+          appSince: appSince,
+          screenOn: screenOn,
+          locked: locked,
+          battery: battery,
+          charging: charging,
+          silent: silent,
+          headphones: headphones,
+          paused: paused,
+          updatedAt: updatedAt,
+        );
 
   static double _toGrid(double degrees) => double.parse(
         ((degrees / _fuzzyGridDegrees).round() * _fuzzyGridDegrees)
@@ -537,6 +745,8 @@ class PresenceSnapshot {
       'silent': ?silent,
       'headphones': ?headphones,
       'paused': false,
+      // 旧服务端连值为 null 的 trip 也会拒收，无行程时必须省略。
+      'trip': ?trip?.toWire(),
     };
   }
 
@@ -546,6 +756,7 @@ class PresenceSnapshot {
     final longitude = (json['longitude'] as num?)?.toDouble();
     final duration = json['durationSeconds'] as int?;
     final updatedAt = DateTime.parse(json['updatedAt'] as String);
+    final paused = json['paused'] as bool? ?? false;
     return PresenceSnapshot(
       point: latitude == null || longitude == null
           ? null
@@ -563,9 +774,20 @@ class PresenceSnapshot {
       charging: json['charging'] as bool?,
       silent: json['silent'] as bool?,
       headphones: json['headphones'] as bool?,
-      paused: json['paused'] as bool? ?? false,
+      paused: paused,
+      trip: paused ? null : _parseTrip(json['trip']),
       updatedAt: updatedAt,
     );
+  }
+
+  /// 行程无法识别时忽略，不影响快照的其他内容。
+  static Trip? _parseTrip(Object? json) {
+    if (json is! Map<String, dynamic>) return null;
+    try {
+      return Trip.fromWire(json);
+    } on Object {
+      return null;
+    }
   }
 
   /// 除 [updatedAt] 外内容是否一致，用于上报去重。
@@ -586,6 +808,7 @@ class PresenceSnapshot {
         silent,
         headphones,
         paused,
+        trip,
       );
 
   static String? _text(String? value, int maxLength) {
@@ -647,6 +870,12 @@ class PresenceState {
     this.pausedUntil,
     this.locationAccess = LocationAccess.unknown,
     this.companionRunning = false,
+    this.inSync = false,
+    this.encounter,
+    this.trip,
+    this.tripPhase,
+    this.tripError,
+    this.partnerTripPhase,
   });
 
   final PresenceSettings settings;
@@ -672,6 +901,22 @@ class PresenceState {
   final LocationAccess locationAccess;
   final bool companionRunning;
 
+  /// 默契同频：双方此刻正亮屏使用同一个应用。
+  final bool inSync;
+
+  /// 等待用户确认的见面，值为见面开始的时间。确认前不做任何记录。
+  final DateTime? encounter;
+
+  /// 我的行程，结束后保留一段时间供离线的对方查看。
+  final Trip? trip;
+  final TripPhase? tripPhase;
+
+  /// 行程无法共享的原因，可直接展示。
+  final String? tripError;
+
+  /// 对方行程的阶段，行程内容见 [partner]；没有行程时为 null。
+  final TripPhase? partnerTripPhase;
+
   bool get isPaired => partnerId != null;
   bool get isPaused => pausedUntil != null;
 
@@ -693,6 +938,12 @@ class PresenceState {
     DateTime? Function()? pausedUntil,
     LocationAccess? locationAccess,
     bool? companionRunning,
+    bool? inSync,
+    DateTime? Function()? encounter,
+    Trip? Function()? trip,
+    TripPhase? Function()? tripPhase,
+    String? Function()? tripError,
+    TripPhase? Function()? partnerTripPhase,
   }) =>
       PresenceState(
         settings: settings ?? this.settings,
@@ -712,5 +963,13 @@ class PresenceState {
         pausedUntil: pausedUntil == null ? this.pausedUntil : pausedUntil(),
         locationAccess: locationAccess ?? this.locationAccess,
         companionRunning: companionRunning ?? this.companionRunning,
+        inSync: inSync ?? this.inSync,
+        encounter: encounter == null ? this.encounter : encounter(),
+        trip: trip == null ? this.trip : trip(),
+        tripPhase: tripPhase == null ? this.tripPhase : tripPhase(),
+        tripError: tripError == null ? this.tripError : tripError(),
+        partnerTripPhase: partnerTripPhase == null
+            ? this.partnerTripPhase
+            : partnerTripPhase(),
       );
 }

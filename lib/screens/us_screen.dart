@@ -16,17 +16,39 @@ final guardPermissionsProvider = FutureProvider<Map<String, bool>>(
     (ref) => ref.watch(companionChannelProvider).checkPermissions());
 
 /// 「我们」：配对、隐私、陪伴看台与守护权限。
-class UsScreen extends ConsumerWidget {
-  const UsScreen({super.key});
+class UsScreen extends ConsumerStatefulWidget {
+  const UsScreen({super.key, this.placesRequest = 0});
+
+  /// 变化时滚动到「常去的地方」。
+  final int placesRequest;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<UsScreen> createState() => _UsScreenState();
+}
+
+class _UsScreenState extends ConsumerState<UsScreen> {
+  final _placesKey = GlobalKey();
+
+  @override
+  void didUpdateWidget(UsScreen old) {
+    super.didUpdateWidget(old);
+    if (old.placesRequest == widget.placesRequest) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final target = _placesKey.currentContext;
+      if (target != null) Scrollable.ensureVisible(target, alignment: 0.1);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final async = ref.watch(presenceProvider);
     final state = async.valueOrNull;
     return IslandCanvas(
       child: SafeArea(
         bottom: false,
         child: ListView(
+          // 卡片不多，全部提前布局，才能直接滚动到指定的一张。
+          cacheExtent: 10000,
           padding: EdgeInsets.only(
               bottom: MediaQuery.paddingOf(context).bottom + 20),
           children: [
@@ -38,7 +60,7 @@ class UsScreen extends ConsumerWidget {
                     : _PairingCard(state: state),
                 _PrivacyCard(state: state),
                 _BlockedAppsCard(state: state),
-                _PlacesCard(state: state),
+                _PlacesCard(key: _placesKey, state: state),
                 _CompanionCard(state: state),
                 const _GuardCard(),
                 const _AppearanceCard(),
@@ -479,6 +501,8 @@ class _PrivacyCard extends ConsumerWidget {
           settings.appPrivacy,
           (level) => update((s) => s.copyWith(appPrivacy: level)),
         ),
+        const SizedBox(height: 18),
+        const _Note('默契同频需要双方的应用都设为「精确」，见面提示需要双方的位置都设为「精确」，都只在各自手机上计算。'),
       ],
     );
   }
@@ -612,7 +636,7 @@ class _BlockedAppsCard extends ConsumerWidget {
 
 /// 语义驻留点管理。
 class _PlacesCard extends ConsumerWidget {
-  const _PlacesCard({required this.state});
+  const _PlacesCard({super.key, required this.state});
 
   final PresenceState state;
 
@@ -622,7 +646,13 @@ class _PlacesCard extends ConsumerWidget {
     if (fix == null) {
       showIslandToast(
         ScaffoldMessenger.of(context),
-        state.isPaired ? '还没有取得当前位置，请稍后再试' : '和 TA 配对后才会开始定位',
+        !state.isPaired
+            ? '和 TA 配对后才会开始定位'
+            : state.isPaused
+                ? '已暂停分享，恢复后才会定位'
+                : state.settings.locationPrivacy == PrivacyLevel.hidden
+                    ? '位置设为「隐藏」时，在这里不会定位。请先切到「模糊」，添加后再改回来'
+                    : '还没有取得当前位置，请稍后再试',
       );
       return;
     }
@@ -653,7 +683,8 @@ class _PlacesCard extends ConsumerWidget {
     final places = state.settings.places;
     return _Section(
       title: '常去的地方',
-      description: '到达时 TA 会看到地点名称。坐标只存在这台手机里；位置设为隐藏时，名称也不会分享。',
+      description: '到达时 TA 会看到地点名称。坐标只存在这台手机里；位置设为隐藏时，名称也不会分享，'
+          '只有发起护航时 TA 会看到目的地名称和剩余距离。',
       children: [
         if (places.isNotEmpty) ...[
           Wrap(
@@ -846,7 +877,7 @@ class _GuardCard extends ConsumerWidget {
       ),
       (
         '通知',
-        '陪伴看台与纪念日提醒需要它',
+        '陪伴看台、护航与纪念日提醒需要它',
         granted('notifications'),
         () => open('notifications'),
       ),

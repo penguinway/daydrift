@@ -51,6 +51,20 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="在通知栏常驻展示已配对伴侣的状态摘要，并向对方同步本机在线状态" />
         </service>
+        <!-- 桌面小组件；改时间或时区后需要重算天数。 -->
+        <receiver
+            android:name=".CompanionWidgetProvider"
+            android:exported="false"
+            android:label="@string/companion_widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+                <action android:name="android.intent.action.TIME_SET"/>
+                <action android:name="android.intent.action.TIMEZONE_CHANGED"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/companion_widget_info" />
+        </receiver>
         <receiver
             android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver"
             android:exported="false" />

@@ -1,16 +1,20 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/presence_models.dart';
 
-/// 配对凭证、隐私设置与暂停状态的本地持久化。
+/// 配对凭证、隐私设置、暂停状态、行程与见面提示的本地持久化。
 class PresenceRepository {
   static const _credentialsKey = 'presence_credentials';
   static const _settingsKey = 'presence_settings';
   static const _pausedUntilKey = 'presence_paused_until';
   static const _serverUrlKey = 'server_url';
+  static const _tripKey = 'presence_trip';
+  static const _encounterKey = 'presence_encounter';
+  static const _tripAlertsKey = 'presence_trip_alerts';
 
   /// 旧版「TA在干嘛」的无鉴权登录信息。
   static const _legacyPairKey = 'pair_data';
@@ -63,6 +67,43 @@ class PresenceRepository {
       _write((prefs) => prefs.setString(_serverUrlKey, url));
 
   Future<void> removeLegacyData() => _write((prefs) => prefs.remove(_legacyPairKey));
+
+  Future<TripRecord?> loadTrip() => _loadJson(_tripKey, TripRecord.fromJson);
+
+  Future<void> saveTrip(TripRecord? record) =>
+      _saveJson(_tripKey, record?.toJson());
+
+  Future<EncounterMemory?> loadEncounter() =>
+      _loadJson(_encounterKey, EncounterMemory.fromJson);
+
+  Future<void> saveEncounter(EncounterMemory? memory) =>
+      _saveJson(_encounterKey, memory?.toJson());
+
+  Future<TripAlertMemory?> loadTripAlerts() =>
+      _loadJson(_tripAlertsKey, TripAlertMemory.fromJson);
+
+  Future<void> saveTripAlerts(TripAlertMemory? memory) =>
+      _saveJson(_tripAlertsKey, memory?.toJson());
+
+  /// 这些数据与隐私设置无关，损坏时按没有处理，不影响其他功能启动。
+  Future<T?> _loadJson<T>(
+    String key,
+    T Function(Map<String, dynamic> json) parse,
+  ) async {
+    final raw = (await SharedPreferences.getInstance()).getString(key);
+    if (raw == null) return null;
+    try {
+      return parse(jsonDecode(raw) as Map<String, dynamic>);
+    } catch (e) {
+      debugPrint('忽略损坏的本地数据 $key：${e.runtimeType}');
+      return null;
+    }
+  }
+
+  Future<void> _saveJson(String key, Map<String, dynamic>? json) =>
+      _write((prefs) => json == null
+          ? prefs.remove(key)
+          : prefs.setString(key, jsonEncode(json)));
 
   /// 写入失败时抛错，并丢弃 SharedPreferences 内存中尚未落盘的值，避免后续误读。
   Future<void> _write(

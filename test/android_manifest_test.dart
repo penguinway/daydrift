@@ -62,6 +62,56 @@ void main() {
     expect(service, contains('android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE'));
   });
 
+  test('declares the home screen widget receiver and its metadata', () {
+    final receiver = RegExp(
+      r'<receiver\s[^>]*android:name="\.CompanionWidgetProvider".*?</receiver>',
+      dotAll: true,
+    ).stringMatch(manifest);
+
+    expect(receiver, isNotNull);
+    expect(receiver, contains('android:exported="false"'));
+    for (final action in [
+      'android.appwidget.action.APPWIDGET_UPDATE',
+      'android.intent.action.TIME_SET',
+      'android.intent.action.TIMEZONE_CHANGED',
+    ]) {
+      expect(receiver, contains(action));
+    }
+    expect(receiver, contains('android:name="android.appwidget.provider"'));
+    expect(receiver, contains('android:resource="@xml/companion_widget_info"'));
+
+    final info = File('android/app/src/main/res/xml/companion_widget_info.xml')
+        .readAsStringSync();
+    expect(info, contains('android:initialLayout="@layout/companion_widget"'));
+    expect(info, contains('android:targetCellWidth="4"'));
+    expect(info, contains('android:targetCellHeight="2"'));
+    expect(info, contains('android:minWidth="250dp"'));
+    expect(info, contains('android:minHeight="110dp"'));
+  });
+
+  test('pairs day and night widget colors', () {
+    Set<String> colors(String dir) =>
+        RegExp(r'<color name="(\w+)"')
+            .allMatches(File('android/app/src/main/res/$dir/companion_widget.xml')
+                .readAsStringSync())
+            .map((match) => match.group(1)!)
+            .toSet();
+
+    expect(colors('values'), isNotEmpty);
+    expect(colors('values-night'), colors('values'));
+  });
+
+  test('exposes the widget method channel contract', () {
+    final source =
+        File('$_kotlinDir/CompanionWidgetProvider.kt').readAsStringSync();
+
+    expect(source, contains('"com.ufomiao.love_time/widget"'));
+    for (final method in ['update', 'clearPartner', 'consumeOpenNow']) {
+      expect(source, contains('"$method" ->'), reason: '缺少接口 $method');
+    }
+    expect(source, contains('"onOpenNow"'));
+  });
+
   test('declares package visibility without QUERY_ALL_PACKAGES', () {
     final queries =
         RegExp(r'<queries>.*?</queries>', dotAll: true).stringMatch(manifest);

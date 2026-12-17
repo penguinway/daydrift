@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 「月光海屿」，与 soft_island_theme.dart 的夜间配色一致。 -->
+    <color name="companion_widget_island">#181E2D</color>
+    <color name="companion_widget_glow">#1B1C30</color>
+    <color name="companion_widget_hairline">#1AF3F5FA</color>
+    <color name="companion_widget_berry">#F48398</color>
+    <color name="companion_widget_ink">#F3F5FA</color>
+    <color name="companion_widget_ink_soft">#8E98AE</color>
+    <color name="companion_widget_danger">#FF8A80</color>
+</resources>

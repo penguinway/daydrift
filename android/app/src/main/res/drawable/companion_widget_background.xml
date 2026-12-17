@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="315"
+        android:endColor="@color/companion_widget_glow"
+        android:startColor="@color/companion_widget_island" />
+    <stroke
+        android:width="1dp"
+        android:color="@color/companion_widget_hairline" />
+    <corners android:radius="24dp" />
+</shape>

@@ -17,6 +17,7 @@ abstract class LocationEngine {
   Future<LocationAccess> requestAccess();
 
   /// 持续定位，取消订阅即停止。同一时间只允许一个订阅。
+  /// 静止时也须按节奏输出，否则无法区分「没有移动」与「定位已失效」。
   Stream<LocationFix> watch(LocationRate rate);
 }
 
@@ -57,12 +58,12 @@ class GeolocatorLocationEngine implements LocationEngine {
         locationSettings: switch (rate) {
           LocationRate.normal => AndroidSettings(
               accuracy: LocationAccuracy.medium,
-              distanceFilter: 50,
+              distanceFilter: 0,
               intervalDuration: const Duration(minutes: 1),
             ),
           LocationRate.active => AndroidSettings(
               accuracy: LocationAccuracy.high,
-              distanceFilter: 5,
+              distanceFilter: 0,
               intervalDuration: const Duration(seconds: 10),
             ),
         },

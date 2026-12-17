@@ -7,11 +7,16 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:uuid/uuid.dart';
 
 import '../core/theme/soft_island_theme.dart';
+import '../models/event_model.dart';
 import '../models/presence_models.dart';
+import '../providers/events_provider.dart';
 import '../providers/presence_provider.dart';
 import '../services/location_engine.dart';
+import '../widgets/resonance_glow.dart';
+import '../widgets/trip_card.dart';
 
 /// 心跳为「咚—哒」两段，戳一下为短促一下。
 Future<void> playNudgeHaptic(NudgeKind kind) async {
@@ -31,9 +36,16 @@ final mapTileProviderFactory = Provider<TileProvider Function()>(
 
 /// 「此刻」：全屏柔光地图，叠加距离岛、双人气泡与状态抽屉。
 class NowScreen extends ConsumerStatefulWidget {
-  const NowScreen({super.key, required this.onOpenPairing});
+  const NowScreen({
+    super.key,
+    required this.onOpenPairing,
+    required this.onOpenPlaces,
+  });
 
   final VoidCallback onOpenPairing;
+
+  /// 前往「我们」页添加常去的地方。
+  final VoidCallback onOpenPlaces;
 
   @override
   ConsumerState<NowScreen> createState() => _NowScreenState();
@@ -42,7 +54,11 @@ class NowScreen extends ConsumerStatefulWidget {
 class _NowScreenState extends ConsumerState<NowScreen> {
   static const _markerSize = Size(168, 156);
 
+  /// 气泡头像在坐标点一侧占用的高度。
+  static const _avatarExtent = 80.0;
+
   final _map = MapController();
+  final _bottomKey = GlobalKey();
   bool _mapReady = false;
 
   /// 随 TileLayer 一同创建和释放，重建界面时必须复用，否则会泄漏网络连接。
@@ -82,19 +98,30 @@ class _NowScreenState extends ConsumerState<NowScreen> {
     ];
   }
 
-  /// 让双方都落在距离岛与抽屉之间。[force] 为 false 时仅在有人移出画面后调整。
+  /// 让双方都落在距离岛与抽屉之间。[force] 为 false 时仅在有人移出画面或被抽屉挡住后调整。
   void _fitCamera({bool force = false}) {
     if (!_mapReady || !mounted) return;
     final points = _points(ref.read(presenceProvider).valueOrNull);
     if (points.isEmpty) return;
     final camera = _map.camera;
-    if (!force && _fitted && points.every(camera.visibleBounds.contains)) return;
-
     final size = camera.nonRotatedSize;
     final insets = MediaQuery.paddingOf(context);
-    var top = insets.top + 100 + _markerSize.height;
-    var bottom = insets.bottom + 190 + _markerSize.height;
-    final scale = math.min(1.0, size.height * 0.8 / (top + bottom));
+    // 护航与见面卡片会撑高抽屉；展开时仍按收起的高度取景。
+    final drawer = insets.bottom +
+        (_expanded ? 0 : (_bottomKey.currentContext?.size?.height ?? 0) + 4);
+    bool visible(LatLng point) =>
+        camera.visibleBounds.contains(point) &&
+        camera.latLngToScreenOffset(point).dy + _avatarExtent <=
+            size.height - drawer;
+    if (!force && _fitted && points.every(visible)) return;
+
+    var top = insets.top + 100;
+    var bottom = math.max(insets.bottom + 190, drawer);
+    final room = (size.height * 0.92 - top - bottom) / 2;
+    final bubble = room.clamp(0.0, _markerSize.height);
+    top += bubble;
+    bottom += bubble;
+    final scale = math.min(1.0, size.height * 0.92 / (top + bottom));
     top *= scale;
     bottom *= scale;
     final side = math.min(60.0, size.width * 0.2);
@@ -105,6 +132,12 @@ class _NowScreenState extends ConsumerState<NowScreen> {
     ));
     _fitted = true;
   }
+
+  /// 等抽屉按新内容布局后再取景。
+  void _fitAfterLayout() =>
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_follow && !_expanded) _fitCamera();
+      });
 
   void _recenter() {
     _follow = true;
@@ -138,7 +171,7 @@ class _NowScreenState extends ConsumerState<NowScreen> {
       if (_points(value).isEmpty) {
         _fitted = false;
       } else if (_follow) {
-        _fitCamera();
+        _fitAfterLayout();
       }
     });
     ref.listen(nudgeProvider, (_, next) {
@@ -198,6 +231,7 @@ class _NowScreenState extends ConsumerState<NowScreen> {
             right: 12,
             bottom: insets.bottom + 4,
             child: Column(
+              key: _bottomKey,
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (!_expanded)
@@ -369,6 +403,7 @@ class _NowScreenState extends ConsumerState<NowScreen> {
       mood: s.partnerMood?.text,
       stand: stand,
       pulse: _partnerPulse,
+      glowing: s.inSync,
     );
   }
 
@@ -383,6 +418,7 @@ class _NowScreenState extends ConsumerState<NowScreen> {
       mood: s.myMood,
       stand: stand,
       pulse: _myPulse,
+      glowing: s.inSync,
     );
   }
 
@@ -420,6 +456,8 @@ class _NowScreenState extends ConsumerState<NowScreen> {
       expanded: _expanded,
       onExpandedChanged: (value) => setState(() => _expanded = value),
       onNudge: _sendNudge,
+      onOpenPlaces: widget.onOpenPlaces,
+      onResized: _fitAfterLayout,
     );
   }
 }
@@ -624,6 +662,7 @@ class _PersonBubble extends StatefulWidget {
     required this.mood,
     required this.stand,
     required this.pulse,
+    required this.glowing,
   });
 
   final String name;
@@ -637,6 +676,9 @@ class _PersonBubble extends StatefulWidget {
 
   /// 每次递增播放一次心跳波纹。
   final int pulse;
+
+  /// 默契同频时亮起光晕。
+  final bool glowing;
 
   @override
   State<_PersonBubble> createState() => _PersonBubbleState();
@@ -715,7 +757,11 @@ class _PersonBubbleState extends State<_PersonBubble>
         clipBehavior: Clip.none,
         alignment: Alignment.center,
         children: [
+          if (widget.glowing)
+            const Positioned.fill(
+                key: ValueKey('glow'), child: ResonanceGlow()),
           Positioned.fill(
+            key: const ValueKey('ripple'),
             child: CustomPaint(painter: _RipplePainter(_ripple, widget.color)),
           ),
           ScaleTransition(
@@ -855,6 +901,8 @@ class _PresenceDrawer extends ConsumerWidget {
     required this.expanded,
     required this.onExpandedChanged,
     required this.onNudge,
+    required this.onOpenPlaces,
+    required this.onResized,
   });
 
   static const _moods = [
@@ -871,10 +919,17 @@ class _PresenceDrawer extends ConsumerWidget {
   final bool expanded;
   final ValueChanged<bool> onExpandedChanged;
   final ValueChanged<NudgeKind> onNudge;
+  final VoidCallback onOpenPlaces;
+
+  /// 高度变化的动画结束。
+  final VoidCallback onResized;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = SoftIsland.of(context);
+    final trip = state.trip;
+    final partnerTrip = state.partner?.trip;
+    final partnerPhase = state.partnerTripPhase;
     return IslandCard(
       frosted: true,
       padding: EdgeInsets.zero,
@@ -882,15 +937,30 @@ class _PresenceDrawer extends ConsumerWidget {
         duration: const Duration(milliseconds: 280),
         curve: Curves.easeOutCubic,
         alignment: Alignment.topCenter,
+        onEnd: onResized,
         child: SingleChildScrollView(
-          physics: expanded ? null : const NeverScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
               _handle(t),
+              if (state.inSync) _syncLine(t),
               ?_notice(context, ref),
+              if (state.encounter case final at?)
+                _EncounterCard(key: ValueKey(at), at: at, now: now),
+              if (partnerTrip != null && partnerPhase != null)
+                PartnerTripCard(
+                  key: const ValueKey('partner-trip'),
+                  trip: partnerTrip,
+                  phase: partnerPhase,
+                  updatedAt: state.partner?.updatedAt,
+                  online: state.connection == SyncConnection.online,
+                  now: now,
+                ),
+              if (trip != null && trip.isActive)
+                MyTripCard(
+                    key: const ValueKey('my-trip'), state: state, now: now),
               const SizedBox(height: 14),
               Row(
                 children: [
@@ -914,6 +984,13 @@ class _PresenceDrawer extends ConsumerWidget {
                 ],
               ),
               if (expanded) ...[
+                if (trip == null || !trip.isActive) ...[
+                  _sectionTitle(t, '回家护航'),
+                  TripStarter(state: state, onOpenPlaces: onOpenPlaces),
+                  if (trip != null)
+                    MyTripCard(
+                        key: const ValueKey('my-trip'), state: state, now: now),
+                ],
                 ..._microStates(t),
                 ..._moodPicker(context, ref, t),
                 _sectionTitle(t, 'TA 眼中的我'),
@@ -1013,6 +1090,25 @@ class _PresenceDrawer extends ConsumerWidget {
             ? ' · $minutes 分钟'
             : ' · ${minutes ~/ 60} 小时 ${minutes % 60} 分';
     return '${partner.appSemantics!.emoji} $name$duration';
+  }
+
+  Widget _syncLine(SoftIsland t) {
+    final app = state.partner?.appName;
+    return Padding(
+      key: const ValueKey('in-sync'),
+      padding: const EdgeInsets.only(top: 10),
+      child: Semantics(
+        liveRegion: true,
+        child: Text(
+          '✨ 默契同频 · 你们此刻都在用${app == null ? '同一个应用' : '「$app」'}',
+          style: TextStyle(
+              fontSize: 14,
+              height: 1.4,
+              fontWeight: FontWeight.w600,
+              color: t.ink),
+        ),
+      ),
+    );
   }
 
   /// 需要用户处理的事项：暂停中，或定位不可用。
@@ -1179,5 +1275,76 @@ class _PresenceDrawer extends ConsumerWidget {
         ],
       ),
     ];
+  }
+}
+
+/// 见面提示。确认后才写入纪念日，忽略则不留任何记录。
+class _EncounterCard extends ConsumerStatefulWidget {
+  const _EncounterCard({super.key, required this.at, required this.now});
+
+  final DateTime at;
+  final DateTime now;
+
+  @override
+  ConsumerState<_EncounterCard> createState() => _EncounterCardState();
+}
+
+class _EncounterCardState extends ConsumerState<_EncounterCard> {
+  bool _busy = false;
+
+  Future<void> _finish({required bool save}) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    final messenger = ScaffoldMessenger.of(context);
+    final presence = ref.read(presenceProvider.notifier);
+    if (save) {
+      final day = widget.at.toLocal();
+      try {
+        await ref.read(eventsProvider.notifier).addEvent(EventModel(
+              id: const Uuid().v4(),
+              name: '我们见面了',
+              date: DateTime(day.year, day.month, day.day),
+            ));
+      } catch (e) {
+        if (mounted) setState(() => _busy = false);
+        if (messenger.mounted) showIslandToast(messenger, describeError(e));
+        return;
+      }
+      if (messenger.mounted) {
+        showIslandToast(messenger, '已存为纪念日，可以在「时光」里改名');
+      }
+    }
+    try {
+      await presence.clearEncounter();
+    } catch (e) {
+      // 界面上的提示已收起，只是没能落盘，重启后可能再出现一次。
+      debugPrint('清除见面提示失败：${e.runtimeType}');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = SoftIsland.of(context);
+    return DrawerCard(
+      key: const ValueKey('encounter'),
+      icon: Icons.favorite_rounded,
+      color: t.berry,
+      title: '你们见面了吗？',
+      lines: [
+        '从 ${formatClock(widget.at, widget.now)} 起，你们就在彼此身边。要把这一天存为纪念日吗？',
+      ],
+      actions: [
+        FilledButton(
+          key: const ValueKey('encounter-save'),
+          onPressed: _busy ? null : () => _finish(save: true),
+          child: const Text('存为纪念日'),
+        ),
+        TextButton(
+          key: const ValueKey('encounter-ignore'),
+          onPressed: _busy ? null : () => _finish(save: false),
+          child: const Text('忽略'),
+        ),
+      ],
+    );
   }
 }

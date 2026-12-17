@@ -28,17 +28,18 @@ Push a git tag `v*.*.*` to trigger CI which builds `arm64-v8a` and `armeabi-v7a`
 - `core/theme/` — `SoftIsland` day/night design tokens (`soft_island_theme.dart`)
 - `models/` — Data classes with `toJson`/`fromJson`/`copyWith` (`event_model`, `wish_model`, `presence_models`)
 - `repositories/` — SharedPreferences persistence (`events`, `wishes`, `presence`)
-- `providers/` — Riverpod AsyncNotifiers (`events`, `wishes`, `presence`)
+- `providers/` — Riverpod AsyncNotifiers (`events`, `wishes`, `presence`) + `home_widget` (pushes to the Android widget; uses `ref.listen` only, because `ref.watch` recomputes on frames and there are none once the UI is destroyed)
 - `screens/` — 3-tab shell (`main_shell`) + `home_screen` (时光), `now_screen` (此刻), `us_screen` (我们), `add_edit_screen`, `add_edit_wish_screen`
-- `widgets/` — Reusable UI components (`event_card`, `wish_card`)
-- `services/` — `notification_service`, `location_engine` (abstract, `geolocator` + `flutter_map` + WGS84/GCJ-02), `presence_sync_service` (HTTP/WS + Android `com.ufomiao.love_time/presence` MethodChannel)
-- `android/.../kotlin/` — `DevicePresenceCollector.kt` (screen/lock state, `UsageEvents`, battery/audio) and `CompanionForegroundService.kt` (notification bar companion banner + pause action)
+- `utils/` — `date_calculator`, `companionship` (pure rules for in-sync, encounter and trip phases)
+- `widgets/` — Reusable UI components (`event_card`, `wish_card`, `trip_card`, `resonance_glow`)
+- `services/` — `notification_service`, `location_engine` (abstract, `geolocator` + `flutter_map` + WGS84/GCJ-02), `presence_sync_service` (HTTP/WS + Android `com.ufomiao.love_time/presence` MethodChannel), `home_widget_service` (`com.ufomiao.love_time/widget` MethodChannel)
+- `android/.../kotlin/` — `DevicePresenceCollector.kt` (screen/lock state, `UsageEvents`, battery/audio) and `CompanionForegroundService.kt` (notification bar companion banner + pause action), `CompanionWidgetProvider.kt` (4x2 home screen widget)
 
-**Navigation**: `MainShell` with floating 3-tab capsule + `IndexedStack` (tabs in order: **时光**, **此刻**, **我们** + day/night toggle; default tab is **时光**). Sub-pages use imperative `Navigator.push`.
+**Navigation**: `MainShell` with floating 3-tab capsule + `IndexedStack` (tabs in order: **时光**, **此刻**, **我们** + day/night toggle; default tab is **时光**). Sub-pages use imperative `Navigator.push`. Tapping the home screen widget pops to the shell and opens 此刻.
 
 **Domains**:
 1. 时光 (`home_screen`) — Segmented view combining Events (纪念日: elapsed days, future countdowns, milestones, local reminders with Feb 29 → Feb 28 in non-leap years) and Wishes (心愿清单: categories, status flow, one-tap conversion of completed wish to anniversary)
-2. 此刻 (`now_screen`) — Full-screen soft map (`flutter_map`), partner/self bubbles with foreground app badge & mood, heartbeat/poke nudges, expandable frosted island drawer, on-demand `viewer_active` cadence
+2. 此刻 (`now_screen`) — Full-screen soft map (`flutter_map`), partner/self bubbles with foreground app badge & mood, heartbeat/poke nudges, expandable frosted island drawer, on-demand `viewer_active` cadence, in-sync glow, encounter prompt, trip guard (回家护航) cards
 3. 我们 (`us_screen`) — Self-hosted server URL, 6-digit invite code pairing & unpairing, 3-tier location/app privacy granularity (default fuzzy), sensitive app blacklist, companion notification preview & 1h pause, guard permission self-check
 
 ## Visual Style («柔光浮屿»)
@@ -54,5 +55,7 @@ Push a git tag `v*.*.*` to trigger CI which builds `arm64-v8a` and `armeabi-v7a`
 - App name: 时光 · DayDrift
 - Package: `com.ufomiao.love_time`
 - Core event/wish data is local; presence sync uses self-hosted Rust + SQLite server (`server/README.md`, Bearer token auth, latest-snapshot only, no history)
+- Trips share destination name, status and remaining distance (100 m steps), never coordinates; only an owner-reported arrival counts as arrived. Encounter prompts need both sides on exact location
+- Deploy the server before clients: old servers reject snapshots containing `trip`
 - Android-only (portrait locked); notifications use non-exact `inexactAllowWhileIdle` (no `SCHEDULE_EXACT_ALARM`)
 - UUID v4 for entity IDs

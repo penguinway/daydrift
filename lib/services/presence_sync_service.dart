@@ -17,6 +17,9 @@ enum PresenceErrorKind {
   unauthorized,
   forbidden,
   rateLimited,
+
+  /// 服务端不接受快照内容，通常是版本过旧。
+  rejected,
   server,
 }
 
@@ -66,6 +69,12 @@ class NudgeReceived extends SyncEvent {
   final NudgeKind kind;
 }
 
+/// 服务端是否接受行程。不支持时其余快照内容照常上报。
+class TripSupportChanged extends SyncEvent {
+  const TripSupportChanged(this.supported);
+  final bool supported;
+}
+
 /// 与自建同步服务端通信，协议见 server/README.md。
 ///
 /// 快照经 HTTP 上报，以 2xx 作为成功确认后才参与去重；WebSocket 只负责接收推送和发送即时信令。
@@ -74,6 +83,7 @@ class PresenceSyncService {
     this._repository, {
     this.retryBase = const Duration(seconds: 2),
     this.invitePollInterval = const Duration(seconds: 3),
+    this.now = DateTime.now,
   });
 
   /// 内容不变时的重发间隔，让对方看到的更新时间保持新鲜。
@@ -86,6 +96,7 @@ class PresenceSyncService {
   final PresenceRepository _repository;
   final Duration retryBase;
   final Duration invitePollInterval;
+  final DateTime Function() now;
 
   final _dio = Dio(BaseOptions(
     connectTimeout: _timeout,
@@ -116,6 +127,9 @@ class PresenceSyncService {
   bool _flushing = false;
   Timer? _reportRetryTimer;
   int _reportAttempts = 0;
+
+  /// 服务端拒收行程后，先以不带行程的内容上报，重连或强制上报时再试。
+  bool _tripRejected = false;
 
   Timer? _inviteTimer;
   int _inviteRound = 0;
@@ -308,6 +322,7 @@ class PresenceSyncService {
     _reportAttempts = 0;
     _desired = null;
     _acked = null;
+    _tripRejected = false;
     _mood = null;
   }
 
@@ -368,6 +383,7 @@ class PresenceSyncService {
     _sendMood();
     // 离线期间服务端可能已清空快照，重连后总是重报一次。
     _acked = null;
+    _tripRejected = false;
     unawaited(_flush());
   }
 
@@ -483,34 +499,54 @@ class PresenceSyncService {
   // === 快照上报 ===
 
   /// 提交最新快照。请求串行发送、只保留最新一份，与上次成功内容相同则跳过。
-  void report(PresenceSnapshot snapshot) {
+  /// [force] 绕过去重，并重新尝试此前被拒收的行程。
+  void report(PresenceSnapshot snapshot, {bool force = false}) {
     if (_credentials?.partnerId == null) return;
+    if (force) {
+      _acked = null;
+      _tripRejected = false;
+    }
     _desired = snapshot;
     unawaited(_flush());
   }
 
   bool _needsReport(PresenceSnapshot snapshot) =>
       !snapshot.sameContent(_acked) ||
-      DateTime.now().difference(_ackedAt!).abs() >= heartbeatInterval;
+      now().difference(_ackedAt!).abs() >= heartbeatInterval;
 
   Future<void> _flush() async {
     if (_flushing) return;
     _flushing = true;
     _reportRetryTimer?.cancel();
+    // 行程被拒后正在用不带行程的内容确认，确认成功才能断定是行程的问题。
+    var probing = false;
     try {
       while (!_disposed) {
         final auth = _credentials;
-        final snapshot = _desired;
-        if (auth?.partnerId == null || snapshot == null || !_needsReport(snapshot)) {
+        final desired = _desired;
+        if (auth?.partnerId == null || desired == null) return;
+        final snapshot =
+            probing || _tripRejected ? desired.withoutTrip() : desired;
+        if (!_needsReport(snapshot)) {
+          if (probing && desired.trip != null) _rejectTrip();
           return;
         }
         final epoch = _pairEpoch;
         try {
           await _authorized('POST', '/api/presence', auth!,
-              body: snapshot.toWire(DateTime.now()));
+              body: snapshot.toWire(now()));
         } on PresenceException catch (e) {
+          // 销毁会中断在途请求，此后不能再安排重试。
+          if (_disposed) return;
           // 配对已变化时，失败与当前会话无关，继续处理新的快照。
-          if (epoch != _pairEpoch) continue;
+          if (epoch != _pairEpoch) {
+            probing = false;
+            continue;
+          }
+          if (e.kind == PresenceErrorKind.rejected && snapshot.trip != null) {
+            probing = true;
+            continue;
+          }
           if (e.kind == PresenceErrorKind.forbidden) {
             // 可能已被对方解绑，重新核对配对关系。
             _disconnect();
@@ -520,14 +556,29 @@ class PresenceSyncService {
           _reportRetryTimer = Timer(_backoff(_reportAttempts++), _flush);
           return;
         }
-        if (epoch != _pairEpoch) continue;
+        if (_disposed) return;
+        if (epoch != _pairEpoch) {
+          probing = false;
+          continue;
+        }
         _reportAttempts = 0;
         _acked = snapshot;
-        _ackedAt = DateTime.now();
+        _ackedAt = now();
+        if (probing) {
+          probing = false;
+          if (desired.trip != null) _rejectTrip();
+        } else if (snapshot.trip != null) {
+          _emit(const TripSupportChanged(true));
+        }
       }
     } finally {
       _flushing = false;
     }
+  }
+
+  void _rejectTrip() {
+    _tripRejected = true;
+    _emit(const TripSupportChanged(false));
   }
 
   // === HTTP ===
@@ -588,6 +639,8 @@ class PresenceSyncService {
           PresenceErrorKind.unauthorized, '设备凭证已失效，请重新配对'),
       403 when error == 'forbidden' =>
         const PresenceException(PresenceErrorKind.forbidden, '当前配对状态不允许此操作'),
+      400 when error == 'invalid_presence' => const PresenceException(
+          PresenceErrorKind.rejected, '服务端不支持此内容，请升级服务端'),
       429 => const PresenceException(
           PresenceErrorKind.rateLimited, '操作太频繁，请一分钟后再试'),
       _ => _badResponse,
