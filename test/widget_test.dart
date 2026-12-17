@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -11,12 +12,40 @@ import 'package:love_time/main.dart';
 import 'package:love_time/models/event_model.dart';
 import 'package:love_time/models/presence_models.dart';
 import 'package:love_time/models/wish_model.dart';
+import 'package:love_time/providers/events_provider.dart';
 import 'package:love_time/providers/presence_provider.dart';
+import 'package:love_time/providers/wishes_provider.dart';
+import 'package:love_time/repositories/events_repository.dart';
+import 'package:love_time/repositories/wishes_repository.dart';
 import 'package:love_time/screens/now_screen.dart';
 import 'package:love_time/services/presence_sync_service.dart';
 import 'package:love_time/widgets/resonance_glow.dart';
 import 'package:love_time/widgets/trip_card.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+class _SlowEventsRepository extends EventsRepository {
+  Completer<void>? gate;
+  Object? failure;
+
+  @override
+  Future<void> saveEvents(List<EventModel> events) async {
+    await gate?.future;
+    if (failure case final error?) throw error;
+    await super.saveEvents(events);
+  }
+}
+
+class _SlowWishesRepository extends WishesRepository {
+  Completer<void>? gate;
+  Object? failure;
+
+  @override
+  Future<void> saveWishes(List<WishModel> wishes) async {
+    await gate?.future;
+    if (failure case final error?) throw error;
+    await super.saveWishes(wishes);
+  }
+}
 
 class _BlankTileProvider extends TileProvider {
   static final _pixel = base64Decode(
@@ -268,6 +297,7 @@ void main() {
     PresenceState state = const PresenceState(),
     Map<String, Object> stored = const {},
     Size size = const Size(390, 844),
+    List<Override> overrides = const [],
   }) async {
     SharedPreferences.setMockInitialValues(stored);
     tester.view.devicePixelRatio = 1;
@@ -278,6 +308,7 @@ void main() {
       overrides: [
         presenceProvider.overrideWith(() => presence),
         mapTileProviderFactory.overrideWithValue(_BlankTileProvider.new),
+        ...overrides,
       ],
       child: const LoveTimeApp(),
     ));
@@ -849,6 +880,885 @@ void main() {
       expect(find.text('保存'), findsOneWidget);
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString('events'), '{损坏');
+    });
+  });
+
+  group('编辑页未保存内容离开确认', () {
+    testWidgets('纪念日编辑页：无改动直接离开、改回原值不询问、有改动可继续编辑或放弃、保存成功不询问',
+        (tester) async {
+      await pumpApp(tester, stored: {
+        'events': _events([
+          EventModel(id: 'e1', name: '相识那天', date: _daysFromNow(-100)),
+        ]),
+      });
+
+      // 新增页无改动：点返回按钮直接离开。
+      await tester.tap(find.byKey(const ValueKey('add-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      expect(find.text('放弃修改？'), findsNothing);
+      expect(find.text('新的纪念日'), findsNothing);
+
+      // 编辑已有纪念日：修改名称后触发系统返回，选继续编辑保留内容，再改回原值直接离开。
+      await tester.tap(find.text('相识那天'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, '相识纪念日');
+      await tester.pump();
+
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('放弃修改？'), findsOneWidget);
+      expect(find.text('继续编辑'), findsOneWidget);
+      expect(find.text('放弃'), findsOneWidget);
+
+      await tester.tap(find.text('继续编辑'));
+      await tester.pumpAndSettle();
+      expect(find.text('编辑纪念日'), findsOneWidget);
+      expect(
+        tester.widget<TextField>(find.byType(TextField).first).controller!.text,
+        '相识纪念日',
+      );
+
+      // 改回原值后返回不询问。
+      await tester.enterText(find.byType(TextField).first, '相识那天');
+      await tester.pump();
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      expect(find.text('放弃修改？'), findsNothing);
+      expect(find.text('编辑纪念日'), findsNothing);
+
+      // 仅切换提醒开关后关回原值不询问；改过提前天数后仅关开关仍会询问，全部还原才不询问。
+      await tester.tap(find.text('相识那天'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(Switch));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(Switch));
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('放弃修改？'), findsNothing);
+      expect(find.text('编辑纪念日'), findsNothing);
+
+      await tester.tap(find.text('相识那天'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(Switch));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('提前 3 天'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(Switch));
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('放弃修改？'), findsOneWidget);
+
+      await tester.tap(find.text('继续编辑'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(Switch));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('仅当天'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(Switch));
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('放弃修改？'), findsNothing);
+      expect(find.text('编辑纪念日'), findsNothing);
+
+      await tester.tap(find.text('相识那天'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, '临时草稿');
+      await tester.pump();
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      expect(find.text('放弃修改？'), findsOneWidget);
+      await tester.tap(find.text('放弃'));
+      await tester.pumpAndSettle();
+      expect(find.text('编辑纪念日'), findsNothing);
+      expect(find.text('相识那天'), findsOneWidget);
+      expect(find.text('临时草稿'), findsNothing);
+
+      // 保存成功不询问。
+      await tester.tap(find.text('相识那天'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, '正式新名称');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('save-button')));
+      await tester.pumpAndSettle();
+      expect(find.text('放弃修改？'), findsNothing);
+      expect(find.text('编辑纪念日'), findsNothing);
+      expect(find.text('正式新名称'), findsOneWidget);
+    });
+
+    testWidgets('心愿编辑页：无改动直接离开、改回原值不询问、有改动可继续编辑或放弃、保存达成保留返回值语义',
+        (tester) async {
+      await pumpApp(tester, stored: {
+        'wishes_data': _wishes([
+          WishModel(
+            id: 'w1',
+            title: '看极光',
+            description: '冬天去北欧',
+            category: '旅行',
+            status: WishStatus.planning,
+            createdAt: _daysFromNow(-30),
+          ),
+        ]),
+      });
+      await openWishes(tester);
+
+      // 新增心愿无改动直接离开。
+      await tester.tap(find.byKey(const ValueKey('add-button')));
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('放弃修改？'), findsNothing);
+      expect(find.text('新的心愿'), findsNothing);
+
+      // 编辑心愿：修改备注 -> 返回按钮询问 -> 继续编辑保留 -> 改回原值不询问。
+      await tester.tap(find.text('看极光'));
+      await tester.pumpAndSettle();
+      final descField = find.byType(TextField).at(1);
+      await tester.enterText(descField, '带上相机和三脚架');
+      await tester.pump();
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      expect(find.text('放弃修改？'), findsOneWidget);
+      await tester.tap(find.text('继续编辑'));
+      await tester.pumpAndSettle();
+      expect(find.text('编辑心愿'), findsOneWidget);
+      expect(
+        tester.widget<TextField>(descField).controller!.text,
+        '带上相机和三脚架',
+      );
+
+      await tester.enterText(descField, '冬天去北欧');
+      await tester.pump();
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      expect(find.text('放弃修改？'), findsNothing);
+      expect(find.text('编辑心愿'), findsNothing);
+
+      // 切换分类后选放弃，不保存更改。
+      await tester.tap(find.text('看极光'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('美食'));
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('放弃修改？'), findsOneWidget);
+      await tester.tap(find.text('放弃'));
+      await tester.pumpAndSettle();
+      expect(find.text('编辑心愿'), findsNothing);
+
+      // 修改状态为已达成并保存：不询问，且弹出心愿达成仪式卡（返回值语义保持不变）。
+      await tester.tap(find.text('看极光'));
+      await tester.pumpAndSettle();
+      await tapVisible(tester, find.text('已达成'));
+      await tester.tap(find.byKey(const ValueKey('save-button')));
+      await tester.pumpAndSettle();
+      expect(find.text('放弃修改？'), findsNothing);
+      expect(find.text('编辑心愿'), findsNothing);
+      expect(find.text('心愿达成'), findsOneWidget);
+      expect(find.text('收进纪念日'), findsOneWidget);
+    });
+
+    testWidgets('从小组件进入遇未保存纪念日：继续编辑留原页、放弃切此刻，重复点击仅一个确认框',
+        (tester) async {
+      await pumpApp(tester, state: _paired());
+      await tester.tap(find.byKey(const ValueKey('add-button')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, '还没存的纪念日');
+      await tester.pump();
+
+      // 连续两次点击小组件，只出现一个确认框。
+      await tapHomeWidget(tester);
+      await tapHomeWidget(tester);
+      expect(find.text('放弃修改？'), findsOneWidget);
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(presence.visible.last, isFalse);
+
+      // 选继续编辑：留在原页、内容不变、不切换页签。
+      await tester.tap(find.text('继续编辑'));
+      await tester.pumpAndSettle();
+      expect(find.text('新的纪念日'), findsOneWidget);
+      expect(
+        tester.widget<TextField>(find.byType(TextField).first).controller!.text,
+        '还没存的纪念日',
+      );
+      expect(presence.visible.last, isFalse);
+
+      // 先点返回弹出确认框，再点小组件也不叠加或绕过；选放弃后关闭并切到此刻。
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      expect(find.text('放弃修改？'), findsOneWidget);
+      await tapHomeWidget(tester);
+      expect(find.text('放弃修改？'), findsOneWidget);
+      expect(find.byType(AlertDialog), findsOneWidget);
+
+      await tester.tap(find.text('放弃'));
+      await tester.pumpAndSettle();
+      expect(find.text('新的纪念日'), findsNothing);
+      expect(presence.visible.last, isTrue);
+      expect(find.byKey(const ValueKey('drawer-handle')), findsOneWidget);
+    });
+
+    testWidgets('从小组件进入时编辑页上有选择器或弹窗：先关上层再询问', (tester) async {
+      await pumpApp(tester, state: _paired());
+
+      // 纪念日编辑页上有日期选择器。
+      await tester.tap(find.byKey(const ValueKey('add-button')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, '带选择器的草稿');
+      await tester.pump();
+      await tester.tap(find.byIcon(Icons.calendar_today_rounded));
+      await tester.pumpAndSettle();
+      expect(find.byType(DatePickerDialog), findsOneWidget);
+
+      await tapHomeWidget(tester);
+      expect(find.byType(DatePickerDialog), findsNothing);
+      expect(find.text('放弃修改？'), findsOneWidget);
+
+      await tester.tap(find.text('继续编辑'));
+      await tester.pumpAndSettle();
+      expect(find.text('新的纪念日'), findsOneWidget);
+      expect(
+        tester.widget<TextField>(find.byType(TextField).first).controller!.text,
+        '带选择器的草稿',
+      );
+      expect(presence.visible.last, isFalse);
+
+      await tapHomeWidget(tester);
+      await tester.tap(find.text('放弃'));
+      await tester.pumpAndSettle();
+      expect(find.text('新的纪念日'), findsNothing);
+      expect(presence.visible.last, isTrue);
+
+      // 心愿编辑页上有自定义分类输入弹窗。
+      await openWishes(tester);
+      await tester.tap(find.byKey(const ValueKey('add-button')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, '带弹窗的心愿');
+      await tester.pump();
+      await tapVisible(tester, find.text('+ 自定义'));
+      expect(find.text('自定义分类'), findsOneWidget);
+
+      await tapHomeWidget(tester);
+      expect(find.text('自定义分类'), findsNothing);
+      expect(find.text('放弃修改？'), findsOneWidget);
+
+      await tester.tap(find.text('继续编辑'));
+      await tester.pumpAndSettle();
+      expect(find.text('新的心愿'), findsOneWidget);
+      expect(
+        tester.widget<TextField>(find.byType(TextField).first).controller!.text,
+        '带弹窗的心愿',
+      );
+      expect(presence.visible.last, isFalse);
+
+      await tapHomeWidget(tester);
+      await tester.tap(find.text('放弃'));
+      await tester.pumpAndSettle();
+      expect(find.text('新的心愿'), findsNothing);
+      expect(presence.visible.last, isTrue);
+    });
+
+    testWidgets('保存进行中点击小组件：不丢弃内容、不卡死、不误关后续页面', (tester) async {
+      final slowEvents = _SlowEventsRepository();
+      final slowWishes = _SlowWishesRepository();
+      await pumpApp(
+        tester,
+        state: _paired(),
+        stored: {
+          'wishes_data': _wishes([
+            WishModel(
+              id: 'w1',
+              title: '一起看海',
+              category: '旅行',
+              status: WishStatus.planning,
+              createdAt: _daysFromNow(-10),
+            ),
+          ]),
+        },
+        overrides: [
+          eventsRepositoryProvider.overrideWithValue(slowEvents),
+          wishesRepositoryProvider.overrideWithValue(slowWishes),
+        ],
+      );
+
+      // 1. 纪念日保存中点小组件：不弹确认框、不丢内容，保存完成后正常落盘。
+      await tester.tap(find.byKey(const ValueKey('add-button')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, '保存中的纪念日');
+      await tester.pump();
+
+      slowEvents.gate = Completer<void>();
+      await tester.tap(find.byKey(const ValueKey('save-button')));
+      await tester.pump();
+      expect(find.text('保存中…'), findsOneWidget);
+
+      await tapHomeWidget(tester);
+      expect(find.text('放弃修改？'), findsNothing);
+      expect(find.text('新的纪念日'), findsOneWidget);
+      expect(presence.visible.last, isFalse);
+
+      slowEvents.gate!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('新的纪念日'), findsNothing);
+      expect(find.text('保存中的纪念日'), findsOneWidget);
+      expect(presence.visible.last, isFalse);
+
+      // 2. 心愿标记已达成保存中点小组件：保存完成后不误关「心愿达成」仪式卡。
+      await openWishes(tester);
+      await tester.tap(find.text('一起看海'));
+      await tester.pumpAndSettle();
+      await tapVisible(tester, find.text('已达成'));
+
+      slowWishes.gate = Completer<void>();
+      await tester.tap(find.byKey(const ValueKey('save-button')));
+      await tester.pump();
+      expect(find.text('保存中…'), findsOneWidget);
+
+      await tapHomeWidget(tester);
+      expect(find.text('放弃修改？'), findsNothing);
+      expect(find.text('编辑心愿'), findsOneWidget);
+
+      slowWishes.gate!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('编辑心愿'), findsNothing);
+      expect(find.text('心愿达成'), findsOneWidget);
+      expect(presence.visible.last, isFalse);
+    });
+
+    testWidgets('下一帧重建前触发小组件：首次输入会询问，未改动点击保存也不被打断',
+        (tester) async {
+      final slowEvents = _SlowEventsRepository();
+      final slowWishes = _SlowWishesRepository();
+      await pumpApp(
+        tester,
+        state: _paired(),
+        stored: {
+          'events': _events([
+            EventModel(id: 'e1', name: '相识那天', date: _daysFromNow(-100)),
+          ]),
+          'wishes_data': _wishes([
+            WishModel(
+              id: 'w1',
+              title: '一起看海',
+              category: '旅行',
+              status: WishStatus.planning,
+              createdAt: _daysFromNow(-10),
+            ),
+          ]),
+        },
+        overrides: [
+          eventsRepositoryProvider.overrideWithValue(slowEvents),
+          wishesRepositoryProvider.overrideWithValue(slowWishes),
+        ],
+      );
+
+      // 1. 纪念日首次输入后不先 pump，直接触发 onOpenNow -> 必须询问且保留草稿。
+      await tester.tap(find.byKey(const ValueKey('add-button')));
+      await tester.pumpAndSettle();
+      tester
+          .widget<TextField>(find.byType(TextField).first)
+          .controller!
+          .text = '未重建的纪念日草稿';
+      await tapHomeWidget(tester);
+      expect(find.text('放弃修改？'), findsOneWidget);
+      await tester.tap(find.text('继续编辑'));
+      await tester.pumpAndSettle();
+      expect(find.text('新的纪念日'), findsOneWidget);
+      expect(
+        tester.widget<TextField>(find.byType(TextField).first).controller!.text,
+        '未重建的纪念日草稿',
+      );
+      expect(presence.visible.last, isFalse);
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('放弃'));
+      await tester.pumpAndSettle();
+
+      // 2. 已有纪念日未修改就点击保存，不先 pump 直接触发 onOpenNow -> 不得中断保存。
+      await tester.tap(find.text('相识那天'));
+      await tester.pumpAndSettle();
+      slowEvents.gate = Completer<void>();
+      await tester.tap(find.byKey(const ValueKey('save-button')));
+      await tapHomeWidget(tester);
+      expect(find.text('放弃修改？'), findsNothing);
+      expect(find.text('编辑纪念日'), findsOneWidget);
+      expect(find.text('保存中…'), findsOneWidget);
+      expect(presence.visible.last, isFalse);
+      slowEvents.gate!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('编辑纪念日'), findsNothing);
+      expect(presence.visible.last, isFalse);
+
+      // 3. 心愿首次输入后不先 pump，直接触发 onOpenNow -> 必须询问且保留草稿。
+      await openWishes(tester);
+      await tester.tap(find.byKey(const ValueKey('add-button')));
+      await tester.pumpAndSettle();
+      tester
+          .widget<TextField>(find.byType(TextField).first)
+          .controller!
+          .text = '未重建的心愿草稿';
+      await tapHomeWidget(tester);
+      expect(find.text('放弃修改？'), findsOneWidget);
+      await tester.tap(find.text('继续编辑'));
+      await tester.pumpAndSettle();
+      expect(find.text('新的心愿'), findsOneWidget);
+      expect(
+        tester.widget<TextField>(find.byType(TextField).first).controller!.text,
+        '未重建的心愿草稿',
+      );
+      expect(presence.visible.last, isFalse);
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('放弃'));
+      await tester.pumpAndSettle();
+
+      // 4. 已有心愿未修改就点击保存，不先 pump 直接触发 onOpenNow -> 不得中断保存。
+      await tester.tap(find.text('一起看海'));
+      await tester.pumpAndSettle();
+      slowWishes.gate = Completer<void>();
+      await tester.tap(find.byKey(const ValueKey('save-button')));
+      await tapHomeWidget(tester);
+      expect(find.text('放弃修改？'), findsNothing);
+      expect(find.text('编辑心愿'), findsOneWidget);
+      expect(find.text('保存中…'), findsOneWidget);
+      expect(presence.visible.last, isFalse);
+      slowWishes.gate!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('编辑心愿'), findsNothing);
+      expect(presence.visible.last, isFalse);
+    });
+
+    testWidgets('慢保存完成前压入上层路由：保留上层、编辑页移除不重复提交、心愿结果不丢失',
+        (tester) async {
+      final slowEvents = _SlowEventsRepository();
+      final slowWishes = _SlowWishesRepository();
+      await pumpApp(
+        tester,
+        state: _paired(),
+        stored: {
+          'wishes_data': _wishes([
+            WishModel(
+              id: 'w1',
+              title: '一起看海',
+              category: '旅行',
+              status: WishStatus.planning,
+              createdAt: _daysFromNow(-10),
+            ),
+          ]),
+        },
+        overrides: [
+          eventsRepositoryProvider.overrideWithValue(slowEvents),
+          wishesRepositoryProvider.overrideWithValue(slowWishes),
+        ],
+      );
+
+      // 1. 新增纪念日慢保存期间压入上层页面：保存完成后上层仍在，关闭上层直接回到列表且不询问、不重复写入。
+      await tester.tap(find.byKey(const ValueKey('add-button')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, '压栈保存纪念日');
+      await tester.pump();
+      slowEvents.gate = Completer<void>();
+      await tester.tap(find.byKey(const ValueKey('save-button')));
+      await tester.pump();
+
+      Navigator.of(tester.element(find.text('新的纪念日'))).push(
+        MaterialPageRoute<void>(
+          builder: (_) => Scaffold(
+            appBar: AppBar(title: const Text('上层临时页')),
+            body: const Text('上层内容'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('上层临时页'), findsOneWidget);
+
+      slowEvents.gate!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('上层临时页'), findsOneWidget);
+      expect(find.text('新的纪念日'), findsNothing);
+
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      expect(find.text('上层临时页'), findsNothing);
+      expect(find.text('新的纪念日'), findsNothing);
+      expect(find.text('放弃修改？'), findsNothing);
+      expect(find.text('压栈保存纪念日'), findsOneWidget);
+      final prefsAfterEvent = await SharedPreferences.getInstance();
+      expect(jsonDecode(prefsAfterEvent.getString('events')!), hasLength(1));
+
+      // 2. 心愿改为已达成慢保存期间压入上层页面：保存完成后仍传递 _id 触发仪式卡，上层保留，编辑页已移除。
+      await openWishes(tester);
+      await tester.tap(find.text('一起看海'));
+      await tester.pumpAndSettle();
+      await tapVisible(tester, find.text('已达成'));
+      slowWishes.gate = Completer<void>();
+      await tester.tap(find.byKey(const ValueKey('save-button')));
+      await tester.pump();
+
+      Navigator.of(tester.element(find.text('编辑心愿'))).push(
+        MaterialPageRoute<void>(
+          builder: (_) => Scaffold(
+            appBar: AppBar(title: const Text('心愿上层页')),
+            body: const Text('上层内容'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('心愿上层页'), findsOneWidget);
+
+      slowWishes.gate!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('心愿达成'), findsOneWidget);
+      expect(find.text('编辑心愿'), findsNothing);
+
+      await tester.tap(find.text('以后再说'));
+      await tester.pumpAndSettle();
+      expect(find.text('心愿上层页'), findsOneWidget);
+
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      expect(find.text('心愿上层页'), findsNothing);
+      expect(find.text('编辑心愿'), findsNothing);
+      expect(find.text('放弃修改？'), findsNothing);
+      expect(find.text('已达成 1 个'), findsOneWidget);
+    });
+
+    testWidgets('下一帧重建前触发系统或页内返回：首次修改会询问、改回原值直接离开、慢保存不中断',
+        (tester) async {
+      final slowEvents = _SlowEventsRepository();
+      final slowWishes = _SlowWishesRepository();
+      await pumpApp(
+        tester,
+        state: _paired(),
+        stored: {
+          'events': _events([
+            EventModel(id: 'e1', name: '相识那天', date: _daysFromNow(-100)),
+          ]),
+          'wishes_data': _wishes([
+            WishModel(
+              id: 'w1',
+              title: '一起看海',
+              category: '旅行',
+              status: WishStatus.planning,
+              createdAt: _daysFromNow(-10),
+            ),
+          ]),
+        },
+        overrides: [
+          eventsRepositoryProvider.overrideWithValue(slowEvents),
+          wishesRepositoryProvider.overrideWithValue(slowWishes),
+        ],
+      );
+
+      // 1. 纪念日编辑页：首次修改不先 pump 直接系统返回 -> 询问；改回原值不先 pump 直接点返回 -> 不询问。
+      await tester.tap(find.text('相识那天'));
+      await tester.pumpAndSettle();
+      tester.widget<TextField>(find.byType(TextField).first).controller!.text =
+          '刚改的名称';
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('放弃修改？'), findsOneWidget);
+
+      await tester.tap(find.text('继续编辑'));
+      await tester.pumpAndSettle();
+      tester.widget<TextField>(find.byType(TextField).first).controller!.text =
+          '相识那天';
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      expect(find.text('放弃修改？'), findsNothing);
+      expect(find.text('编辑纪念日'), findsNothing);
+
+      // 纪念日未改动开始慢保存，不先 pump 直接系统返回 -> 阻止离开、不询问。
+      await tester.tap(find.text('相识那天'));
+      await tester.pumpAndSettle();
+      slowEvents.gate = Completer<void>();
+      await tester.tap(find.byKey(const ValueKey('save-button')));
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      expect(find.text('放弃修改？'), findsNothing);
+      expect(find.text('编辑纪念日'), findsOneWidget);
+      expect(find.text('保存中…'), findsOneWidget);
+      slowEvents.gate!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('编辑纪念日'), findsNothing);
+
+      // 2. 心愿编辑页：首次修改不先 pump 直接点返回 -> 询问；改回原值不先 pump 直接系统返回 -> 不询问。
+      await openWishes(tester);
+      await tester.tap(find.text('一起看海'));
+      await tester.pumpAndSettle();
+      tester.widget<TextField>(find.byType(TextField).first).controller!.text =
+          '刚改的心愿';
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      expect(find.text('放弃修改？'), findsOneWidget);
+
+      await tester.tap(find.text('继续编辑'));
+      await tester.pumpAndSettle();
+      tester.widget<TextField>(find.byType(TextField).first).controller!.text =
+          '一起看海';
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('放弃修改？'), findsNothing);
+      expect(find.text('编辑心愿'), findsNothing);
+
+      // 心愿未改动开始慢保存，不先 pump 直接点返回 -> 阻止离开、不询问。
+      await tester.tap(find.text('一起看海'));
+      await tester.pumpAndSettle();
+      slowWishes.gate = Completer<void>();
+      await tester.tap(find.byKey(const ValueKey('save-button')));
+      await tester.tap(find.byType(BackButton));
+      await tester.pump();
+      expect(find.text('放弃修改？'), findsNothing);
+      expect(find.text('编辑心愿'), findsOneWidget);
+      expect(find.text('保存中…'), findsOneWidget);
+      slowWishes.gate!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('编辑心愿'), findsNothing);
+    });
+
+    testWidgets('慢保存期间屏蔽键盘输入，避免可见修改被静默丢弃；失败后恢复可编辑',
+        (tester) async {
+      final slowEvents = _SlowEventsRepository();
+      final slowWishes = _SlowWishesRepository();
+      await pumpApp(
+        tester,
+        state: _paired(),
+        overrides: [
+          eventsRepositoryProvider.overrideWithValue(slowEvents),
+          wishesRepositoryProvider.overrideWithValue(slowWishes),
+        ],
+      );
+
+      // 1. 纪念日慢保存期间输入法更新不生效；保存失败后恢复可编辑并可再次保存。
+      await tester.tap(find.byKey(const ValueKey('add-button')));
+      await tester.pumpAndSettle();
+      final eventNameField = find.byType(TextField).first;
+      await tester.enterText(eventNameField, '提交版本');
+      await tester.pump();
+
+      slowEvents.gate = Completer<void>();
+      slowEvents.failure = StateError('磁盘已满');
+      await tester.tap(find.byKey(const ValueKey('save-button')));
+      tester.testTextInput.enterText('保存中被改掉');
+      await tester.pump();
+      tester.testTextInput.enterText('保存中再次改掉');
+      await tester.pump();
+
+      expect(tester.testTextInput.isVisible, isFalse);
+      final savingEventField = tester.widget<TextField>(eventNameField);
+      expect(savingEventField.enabled, isFalse);
+      expect(savingEventField.readOnly, isTrue);
+      expect(savingEventField.controller!.text, '提交版本');
+
+      slowEvents.gate!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('新的纪念日'), findsOneWidget);
+      final recoveredEventField = tester.widget<TextField>(eventNameField);
+      expect(recoveredEventField.enabled, isTrue);
+      expect(recoveredEventField.readOnly, isFalse);
+
+      slowEvents.failure = null;
+      slowEvents.gate = Completer<void>();
+      await tester.enterText(eventNameField, '重试版本');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('save-button')));
+      tester.testTextInput.enterText('不会落盘的后缀');
+      await tester.pump();
+      expect(
+        tester.widget<TextField>(eventNameField).controller!.text,
+        '重试版本',
+      );
+      slowEvents.gate!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('重试版本'), findsOneWidget);
+      final prefsAfterEvent = await SharedPreferences.getInstance();
+      final savedEvents = jsonDecode(prefsAfterEvent.getString('events')!) as List;
+      expect(savedEvents.single['name'], '重试版本');
+
+      // 2. 心愿慢保存期间输入法更新不生效；保存失败后恢复可编辑并可再次保存。
+      await openWishes(tester);
+      await tester.tap(find.byKey(const ValueKey('add-button')));
+      await tester.pumpAndSettle();
+      final wishTitleField = find.byType(TextField).at(0);
+      final wishDescField = find.byType(TextField).at(1);
+      await tester.enterText(wishTitleField, '心愿初稿');
+      await tester.enterText(wishDescField, '备注初稿');
+      await tester.pump();
+
+      slowWishes.gate = Completer<void>();
+      slowWishes.failure = StateError('磁盘已满');
+      await tester.tap(find.byKey(const ValueKey('save-button')));
+      tester.testTextInput.enterText('保存中被改掉的备注');
+      await tester.pump();
+      tester.testTextInput.enterText('保存中再次改掉的备注');
+      await tester.pump();
+
+      expect(tester.testTextInput.isVisible, isFalse);
+      expect(tester.widget<TextField>(wishTitleField).enabled, isFalse);
+      expect(tester.widget<TextField>(wishTitleField).readOnly, isTrue);
+      expect(tester.widget<TextField>(wishDescField).enabled, isFalse);
+      expect(tester.widget<TextField>(wishDescField).readOnly, isTrue);
+      expect(
+        tester.widget<TextField>(wishDescField).controller!.text,
+        '备注初稿',
+      );
+
+      slowWishes.gate!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('新的心愿'), findsOneWidget);
+      expect(tester.widget<TextField>(wishTitleField).enabled, isTrue);
+      expect(tester.widget<TextField>(wishDescField).enabled, isTrue);
+
+      slowWishes.failure = null;
+      slowWishes.gate = Completer<void>();
+      await tester.enterText(wishTitleField, '重试心愿');
+      await tester.enterText(wishDescField, '重试备注');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('save-button')));
+      tester.testTextInput.enterText('不会落盘的备注');
+      await tester.pump();
+      expect(
+        tester.widget<TextField>(wishDescField).controller!.text,
+        '重试备注',
+      );
+      slowWishes.gate!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('重试心愿'), findsOneWidget);
+      final prefsAfterWish = await SharedPreferences.getInstance();
+      final savedWishes =
+          jsonDecode(prefsAfterWish.getString('wishes_data')!) as List;
+      expect(savedWishes.single['title'], '重试心愿');
+      expect(savedWishes.single['description'], '重试备注');
+    });
+
+    testWidgets('保存前按下、保存中松开的多指手势不改变表单状态与心愿返回值', (tester) async {
+      final slowEvents = _SlowEventsRepository();
+      final slowWishes = _SlowWishesRepository();
+      await pumpApp(
+        tester,
+        state: _paired(),
+        stored: {
+          'events': _events([
+            EventModel(
+              id: 'e1',
+              name: '相识那天',
+              date: _daysFromNow(-100),
+              reminderEnabled: true,
+              reminderDaysBefore: 1,
+            ),
+          ]),
+          'wishes_data': _wishes([
+            WishModel(
+              id: 'w1',
+              title: '一起看海',
+              category: '旅行',
+              targetDate: _daysFromNow(30),
+              status: WishStatus.planning,
+              createdAt: _daysFromNow(-10),
+            ),
+          ]),
+        },
+        overrides: [
+          eventsRepositoryProvider.overrideWithValue(slowEvents),
+          wishesRepositoryProvider.overrideWithValue(slowWishes),
+        ],
+      );
+
+      // 1. 心愿页：改为已达成，一指按住「计划中」，另一指点慢保存，保存中松开第一指 ->
+      //    状态不变、分类/清除日期同样不受影响、写入结果与达成返回值一致（仍弹「心愿达成」）。
+      await openWishes(tester);
+      await tester.tap(find.text('一起看海'));
+      await tester.pumpAndSettle();
+      await tapVisible(tester, find.text('已达成'));
+
+      final planningCenter = tester.getCenter(find.text('计划中'));
+      final categoryCenter = tester.getCenter(find.text('美食'));
+      final clearDateCenter = tester.getCenter(find.byTooltip('清除日期'));
+      final statusGesture = await tester.startGesture(planningCenter);
+      final categoryGesture = await tester.startGesture(categoryCenter);
+      final clearDateGesture = await tester.startGesture(clearDateCenter);
+
+      slowWishes.gate = Completer<void>();
+      await tester.tap(find.byKey(const ValueKey('save-button')));
+      await tester.pump();
+      expect(find.text('保存中…'), findsOneWidget);
+
+      await statusGesture.up();
+      await categoryGesture.up();
+      await clearDateGesture.up();
+      await tester.pump();
+
+      expect(
+        tester
+            .widget<IslandSegmented<WishStatus>>(
+                find.byType(IslandSegmented<WishStatus>))
+            .value,
+        WishStatus.completed,
+      );
+      expect(
+        tester
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '旅行'))
+            .selected,
+        isTrue,
+      );
+      expect(find.byTooltip('清除日期'), findsOneWidget);
+
+      slowWishes.gate!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('编辑心愿'), findsNothing);
+      expect(find.text('心愿达成'), findsOneWidget);
+      final prefsAfterWish = await SharedPreferences.getInstance();
+      final savedWish =
+          (jsonDecode(prefsAfterWish.getString('wishes_data')!) as List).single
+              as Map<String, dynamic>;
+      expect(savedWish['status'], 'completed');
+      expect(savedWish['category'], '旅行');
+      expect(savedWish['targetDate'], isNotNull);
+
+      await tester.tap(find.text('以后再说'));
+      await tester.pumpAndSettle();
+
+      // 2. 纪念日页：一指按住提醒开关与提前天数，另一指点慢保存，保存中松开 -> 控件状态不变。
+      await tester.tap(find.text('纪念日'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('相识那天'));
+      await tester.pumpAndSettle();
+
+      final switchGesture =
+          await tester.startGesture(tester.getCenter(find.byType(Switch)));
+      final daysGesture =
+          await tester.startGesture(tester.getCenter(find.text('提前 7 天')));
+
+      slowEvents.gate = Completer<void>();
+      await tester.tap(find.byKey(const ValueKey('save-button')));
+      await tester.pump();
+      expect(find.text('保存中…'), findsOneWidget);
+
+      await switchGesture.up();
+      await daysGesture.up();
+      await tester.pump();
+
+      expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
+      expect(
+        tester
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '提前 1 天'))
+            .selected,
+        isTrue,
+      );
+
+      slowEvents.gate!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('编辑纪念日'), findsNothing);
+      final prefsAfterEvent = await SharedPreferences.getInstance();
+      final savedEvent =
+          (jsonDecode(prefsAfterEvent.getString('events')!) as List).single
+              as Map<String, dynamic>;
+      expect(savedEvent['reminderEnabled'], isTrue);
+      expect(savedEvent['reminderDaysBefore'], 1);
     });
   });
 

@@ -20,18 +20,31 @@ class AddEditScreen extends ConsumerStatefulWidget {
 
 class _AddEditScreenState extends ConsumerState<AddEditScreen> {
   late final String _id = widget.event?.id ?? const Uuid().v4();
-  late final _nameCtrl = TextEditingController(text: widget.event?.name);
-  late DateTime _date =
+  late final String _initialName = widget.event?.name ?? '';
+  late final DateTime _initialDate =
       DateUtils.dateOnly(widget.event?.date ?? DateTime.now());
-  late bool _reminderEnabled = widget.event?.reminderEnabled ?? false;
-  late int _daysBefore = widget.event?.reminderDaysBefore ?? 0;
-  late TimeOfDay _time = TimeOfDay(
+  late final bool _initialReminderEnabled =
+      widget.event?.reminderEnabled ?? false;
+  late final int _initialDaysBefore = widget.event?.reminderDaysBefore ?? 0;
+  late final TimeOfDay _initialTime = TimeOfDay(
     hour: widget.event?.reminderHour ?? 8,
     minute: widget.event?.reminderMinute ?? 0,
   );
+  late final _nameCtrl = TextEditingController(text: _initialName);
+  late DateTime _date = _initialDate;
+  late bool _reminderEnabled = _initialReminderEnabled;
+  late int _daysBefore = _initialDaysBefore;
+  late TimeOfDay _time = _initialTime;
   bool _saving = false;
 
   bool get _isEditing => widget.event != null;
+
+  bool get _hasChanges =>
+      _nameCtrl.text != _initialName ||
+      !DateUtils.isSameDay(_date, _initialDate) ||
+      _reminderEnabled != _initialReminderEnabled ||
+      _daysBefore != _initialDaysBefore ||
+      _time != _initialTime;
 
   @override
   void dispose() {
@@ -40,6 +53,7 @@ class _AddEditScreenState extends ConsumerState<AddEditScreen> {
   }
 
   Future<void> _pickDate() async {
+    if (_saving) return;
     final first = DateTime(1900);
     final last = DateTime(2100, 12, 31);
     final picked = await showDatePicker(
@@ -51,12 +65,15 @@ class _AddEditScreenState extends ConsumerState<AddEditScreen> {
       initialEntryMode: DatePickerEntryMode.calendarOnly,
       helpText: '选择日期，未来的日子会显示为倒数',
     );
-    if (picked != null && mounted) setState(() => _date = picked);
+    if (picked != null && mounted && !_saving) {
+      setState(() => _date = DateUtils.dateOnly(picked));
+    }
   }
 
   Future<void> _pickTime() async {
+    if (_saving) return;
     final picked = await showTimePicker(context: context, initialTime: _time);
-    if (picked != null && mounted) setState(() => _time = picked);
+    if (picked != null && mounted && !_saving) setState(() => _time = picked);
   }
 
   Future<void> _save() async {
@@ -68,25 +85,26 @@ class _AddEditScreenState extends ConsumerState<AddEditScreen> {
       return;
     }
 
+    FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _saving = true);
+    final event = EventModel(
+      id: _id,
+      name: name,
+      date: _date,
+      reminderEnabled: _reminderEnabled,
+      reminderDaysBefore: _daysBefore,
+      reminderHour: _time.hour,
+      reminderMinute: _time.minute,
+    );
     try {
-      if (_reminderEnabled) await NotificationService().requestPermission();
-      final event = EventModel(
-        id: _id,
-        name: name,
-        date: _date,
-        reminderEnabled: _reminderEnabled,
-        reminderDaysBefore: _daysBefore,
-        reminderHour: _time.hour,
-        reminderMinute: _time.minute,
-      );
+      if (event.reminderEnabled) await NotificationService().requestPermission();
       final notifier = ref.read(eventsProvider.notifier);
       await (_isEditing
           ? notifier.updateEvent(event)
           : notifier.addEvent(event));
       if (!mounted) return;
       showIslandToast(messenger, _isEditing ? '纪念日已保存' : '纪念日已添加');
-      Navigator.pop(context);
+      IslandFormPage.finishRoute<void>(context);
     } catch (e) {
       if (!mounted) return;
       setState(() => _saving = false);
@@ -100,11 +118,15 @@ class _AddEditScreenState extends ConsumerState<AddEditScreen> {
     return IslandFormPage(
       title: _isEditing ? '编辑纪念日' : '新的纪念日',
       saving: _saving,
+      isSaving: () => _saving,
+      hasUnsavedChanges: () => _hasChanges,
       onSave: _save,
       children: [
         const IslandFieldLabel('名称'),
         TextField(
           controller: _nameCtrl,
+          enabled: !_saving,
+          readOnly: _saving,
           maxLength: 30,
           decoration: const InputDecoration(hintText: '例如：我们在一起的日子'),
         ),
@@ -132,7 +154,10 @@ class _AddEditScreenState extends ConsumerState<AddEditScreen> {
                     ),
                     Switch(
                       value: _reminderEnabled,
-                      onChanged: (v) => setState(() => _reminderEnabled = v),
+                      onChanged: (v) {
+                        if (_saving) return;
+                        setState(() => _reminderEnabled = v);
+                      },
                     ),
                   ],
                 ),
@@ -147,7 +172,10 @@ class _AddEditScreenState extends ConsumerState<AddEditScreen> {
                       ChoiceChip(
                         label: Text(days == 0 ? '仅当天' : '提前 $days 天'),
                         selected: _daysBefore == days,
-                        onSelected: (_) => setState(() => _daysBefore = days),
+                        onSelected: (_) {
+                          if (_saving) return;
+                          setState(() => _daysBefore = days);
+                        },
                       ),
                   ],
                 ),
@@ -169,38 +197,174 @@ class _AddEditScreenState extends ConsumerState<AddEditScreen> {
   }
 }
 
-/// 编辑页骨架。保存期间禁止返回，避免结果落到别的页面上。
-class IslandFormPage extends StatelessWidget {
+/// 编辑页骨架。保存期间禁止返回，有未保存内容时离开前先确认。
+class IslandFormPage extends StatefulWidget {
   const IslandFormPage({
     super.key,
     required this.title,
     required this.saving,
     required this.onSave,
     required this.children,
+    this.isSaving,
+    this.hasUnsavedChanges,
   });
 
   final String title;
   final bool saving;
+  final bool Function()? isSaving;
+  final bool Function()? hasUnsavedChanges;
   final VoidCallback onSave;
   final List<Widget> children;
 
+  /// 保存成功后关闭当前编辑页对应的路由；若上方已有其他路由，只移除当前编辑页，
+  /// 保留上层页面并传递原返回值。
+  static void finishRoute<T>(BuildContext context, [T? result]) {
+    final route = ModalRoute.of(context);
+    if (route == null) {
+      Navigator.pop(context, result);
+    } else if (route.isCurrent) {
+      route.navigator?.pop(result);
+    } else if (route.isActive) {
+      route.navigator?.removeRoute(route, result);
+    }
+  }
+
+  /// 处理来自外部（如桌面小组件）的离开请求。
+  ///
+  /// 返回 `null` 表示该路由与编辑页无关；返回 `true` 表示已关闭，可继续关闭下层路由；
+  /// 返回 `false` 表示被拦截（正在保存或用户选择继续编辑），调用方应停止关闭。
+  static Future<bool>? handleExternalLeave(Route<dynamic> route) {
+    final args = route.settings.arguments;
+    if (args is _DiscardDialogToken) {
+      return args.form._confirming ?? Future.value(false);
+    }
+    final form = _IslandFormPageState._activeForms[route];
+    return form?._tryLeave();
+  }
+
   @override
-  Widget build(BuildContext context) => PopScope(
-        canPop: !saving,
+  State<IslandFormPage> createState() => _IslandFormPageState();
+}
+
+class _DiscardDialogToken {
+  const _DiscardDialogToken(this.form);
+
+  final _IslandFormPageState form;
+}
+
+class _IslandFormPageState extends State<IslandFormPage> {
+  static final _activeForms = <ModalRoute<dynamic>, _IslandFormPageState>{};
+
+  ModalRoute<dynamic>? _route;
+  Future<bool>? _confirming;
+
+  bool get _isSaving => widget.isSaving?.call() ?? widget.saving;
+  bool get _hasUnsavedChanges => widget.hasUnsavedChanges?.call() ?? false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextRoute = ModalRoute.of(context);
+    if (nextRoute != _route) {
+      _unregister();
+      _route = nextRoute;
+      if (nextRoute != null) _activeForms[nextRoute] = this;
+    }
+  }
+
+  @override
+  void dispose() {
+    _unregister();
+    super.dispose();
+  }
+
+  void _unregister() {
+    final route = _route;
+    if (route != null && identical(_activeForms[route], this)) {
+      _activeForms.remove(route);
+    }
+  }
+
+  Future<bool> _tryLeave([Object? result]) {
+    if (!mounted || _isSaving) return Future.value(false);
+    if (!_hasUnsavedChanges) {
+      final route = _route ?? ModalRoute.of(context);
+      if (route == null || route.isCurrent) {
+        Navigator.of(context).pop(result);
+        return Future.value(true);
+      }
+      return Future.value(false);
+    }
+    return _confirmAndPop();
+  }
+
+  Future<bool> _confirmAndPop() {
+    if (_confirming != null) return _confirming!;
+    if (!mounted || _isSaving) return Future.value(false);
+    final future = _runConfirmAndPop();
+    _confirming = future;
+    return future;
+  }
+
+  Future<bool> _runConfirmAndPop() async {
+    try {
+      final route = _route ?? ModalRoute.of(context);
+      final discard = await showDialog<bool>(
+        context: context,
+        routeSettings: RouteSettings(arguments: _DiscardDialogToken(this)),
+        builder: (context) => AlertDialog(
+          title: const Text('放弃修改？'),
+          content: const Text('尚未保存的内容将会丢失。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('继续编辑'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              style: TextButton.styleFrom(
+                  foregroundColor: SoftIsland.of(context).danger),
+              child: const Text('放弃'),
+            ),
+          ],
+        ),
+      );
+      if (discard != true || !mounted || _isSaving) return false;
+      if (route == null || !route.isCurrent) return false;
+      Navigator.of(context).pop();
+      return true;
+    } finally {
+      _confirming = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope<Object?>(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, result) {
+          if (didPop) return;
+          _tryLeave(result);
+        },
         child: IslandCanvas(
           child: Scaffold(
             backgroundColor: Colors.transparent,
-            appBar: AppBar(title: Text(title)),
-            body: ListView(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-              children: children,
+            appBar: AppBar(title: Text(widget.title)),
+            body: ExcludeFocus(
+              excluding: widget.saving,
+              child: AbsorbPointer(
+                absorbing: widget.saving,
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+                  children: widget.children,
+                ),
+              ),
             ),
             bottomNavigationBar: SafeArea(
               minimum: const EdgeInsets.fromLTRB(20, 8, 20, 16),
               child: FilledButton(
                 key: const ValueKey('save-button'),
-                onPressed: saving ? null : onSave,
-                child: Text(saving ? '保存中…' : '保存'),
+                onPressed: widget.saving ? null : widget.onSave,
+                child: Text(widget.saving ? '保存中…' : '保存'),
               ),
             ),
           ),

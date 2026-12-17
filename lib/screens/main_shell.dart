@@ -8,6 +8,7 @@ import '../core/theme/soft_island_theme.dart';
 import '../models/presence_models.dart';
 import '../providers/home_widget_provider.dart';
 import '../providers/presence_provider.dart';
+import 'add_edit_screen.dart';
 import 'home_screen.dart';
 import 'now_screen.dart';
 import 'us_screen.dart';
@@ -30,6 +31,7 @@ class _MainShellState extends ConsumerState<MainShell> {
 
   /// 每次递增都会让「我们」页滚动到常去的地方。
   int _placesRequest = 0;
+  bool _openingNow = false;
   late final AppLifecycleListener _lifecycle;
   late final StreamSubscription<void> _openNow;
 
@@ -68,11 +70,43 @@ class _MainShellState extends ConsumerState<MainShell> {
     _syncPageVisible();
   }
 
-  /// 从桌面小组件进入：关闭盖在上面的子页与弹窗，露出「此刻」。
-  void _openNowPage() {
-    if (!mounted) return;
-    Navigator.of(context).popUntil((route) => route.isFirst);
-    _select(1);
+  Route<dynamic>? _topRoute(NavigatorState navigator) {
+    Route<dynamic>? top;
+    navigator.popUntil((route) {
+      top = route;
+      return true;
+    });
+    return top;
+  }
+
+  /// 从桌面小组件进入：先关闭盖在上面的弹窗与可离开的子页，遇未保存编辑页则询问。
+  Future<void> _openNowPage() async {
+    if (!mounted || _openingNow) return;
+    _openingNow = true;
+    try {
+      final navigator = Navigator.of(context);
+      while (mounted) {
+        final top = _topRoute(navigator);
+        if (top == null || top.isFirst) {
+          _select(1);
+          return;
+        }
+        final leave = IslandFormPage.handleExternalLeave(top);
+        if (leave != null) {
+          if (!await leave) return;
+          continue;
+        }
+        if (top.popDisposition != RoutePopDisposition.pop) {
+          await navigator.maybePop();
+          return;
+        }
+        final hadLocalHistory = top.willHandlePopInternally;
+        navigator.pop();
+        if (!hadLocalHistory && identical(_topRoute(navigator), top)) return;
+      }
+    } finally {
+      _openingNow = false;
+    }
   }
 
   void _openPlaces() {

@@ -24,15 +24,27 @@ class AddEditWishScreen extends ConsumerStatefulWidget {
 
 class _AddEditWishScreenState extends ConsumerState<AddEditWishScreen> {
   late final String _id = widget.wish?.id ?? const Uuid().v4();
-  late final _titleCtrl = TextEditingController(text: widget.wish?.title);
-  late final _descCtrl = TextEditingController(text: widget.wish?.description);
-  late String _category =
+  late final String _initialTitle = widget.wish?.title ?? '';
+  late final String _initialDesc = widget.wish?.description ?? '';
+  late final String _initialCategory =
       widget.wish?.category ?? WishesRepository.defaultCategories.first;
-  late DateTime? _targetDate = widget.wish?.targetDate;
-  late WishStatus _status = widget.wish?.status ?? WishStatus.todo;
+  late final DateTime? _initialTargetDate = widget.wish?.targetDate;
+  late final WishStatus _initialStatus = widget.wish?.status ?? WishStatus.todo;
+  late final _titleCtrl = TextEditingController(text: _initialTitle);
+  late final _descCtrl = TextEditingController(text: _initialDesc);
+  late String _category = _initialCategory;
+  late DateTime? _targetDate = _initialTargetDate;
+  late WishStatus _status = _initialStatus;
   bool _saving = false;
 
   bool get _isEditing => widget.wish != null;
+
+  bool get _hasChanges =>
+      _titleCtrl.text != _initialTitle ||
+      _descCtrl.text != _initialDesc ||
+      _category != _initialCategory ||
+      !DateUtils.isSameDay(_targetDate, _initialTargetDate) ||
+      _status != _initialStatus;
 
   @override
   void dispose() {
@@ -42,6 +54,7 @@ class _AddEditWishScreenState extends ConsumerState<AddEditWishScreen> {
   }
 
   Future<void> _pickDate() async {
+    if (_saving) return;
     final today = DateUtils.dateOnly(DateTime.now());
     final initial = DateUtils.dateOnly(_targetDate ?? today);
     final last = DateTime(2100, 12, 31);
@@ -54,13 +67,16 @@ class _AddEditWishScreenState extends ConsumerState<AddEditWishScreen> {
       initialEntryMode: DatePickerEntryMode.calendarOnly,
       helpText: '选择目标日期',
     );
-    if (picked != null && mounted) setState(() => _targetDate = picked);
+    if (picked != null && mounted && !_saving) {
+      setState(() => _targetDate = DateUtils.dateOnly(picked));
+    }
   }
 
   Future<void> _addCategory() async {
+    if (_saving) return;
     final name = await showIslandInput(context,
         title: '自定义分类', hint: '输入分类名称', maxLength: 10);
-    if (name != null && name.isNotEmpty && mounted) {
+    if (name != null && name.isNotEmpty && mounted && !_saving) {
       setState(() => _category = name);
     }
   }
@@ -74,6 +90,7 @@ class _AddEditWishScreenState extends ConsumerState<AddEditWishScreen> {
       return;
     }
 
+    FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _saving = true);
     final description = _descCtrl.text.trim();
     final wish = WishModel(
@@ -88,14 +105,16 @@ class _AddEditWishScreenState extends ConsumerState<AddEditWishScreen> {
     );
     try {
       // 先存分类：它可以重复执行，心愿写入失败后重试不会产生重复心愿。
-      await ref.read(wishCategoriesProvider.notifier).addCategory(_category);
+      await ref
+          .read(wishCategoriesProvider.notifier)
+          .addCategory(wish.category);
       final notifier = ref.read(wishesProvider.notifier);
       await (_isEditing ? notifier.updateWish(wish) : notifier.addWish(wish));
       if (!mounted) return;
       showIslandToast(messenger, _isEditing ? '心愿已保存' : '心愿已添加');
-      final justCompleted = _status == WishStatus.completed &&
+      final justCompleted = wish.status == WishStatus.completed &&
           widget.wish?.status != WishStatus.completed;
-      Navigator.pop(context, justCompleted ? _id : null);
+      IslandFormPage.finishRoute<String>(context, justCompleted ? _id : null);
     } catch (e) {
       if (!mounted) return;
       setState(() => _saving = false);
@@ -114,17 +133,23 @@ class _AddEditWishScreenState extends ConsumerState<AddEditWishScreen> {
     return IslandFormPage(
       title: _isEditing ? '编辑心愿' : '新的心愿',
       saving: _saving,
+      isSaving: () => _saving,
+      hasUnsavedChanges: () => _hasChanges,
       onSave: _save,
       children: [
         const IslandFieldLabel('心愿'),
         TextField(
           controller: _titleCtrl,
+          enabled: !_saving,
+          readOnly: _saving,
           maxLength: 30,
           decoration: const InputDecoration(hintText: '例如：一起去看极光'),
         ),
         const IslandFieldLabel('备注（可选）'),
         TextField(
           controller: _descCtrl,
+          enabled: !_saving,
+          readOnly: _saving,
           minLines: 2,
           maxLines: 5,
           decoration: const InputDecoration(hintText: '补充一点细节'),
@@ -138,7 +163,10 @@ class _AddEditWishScreenState extends ConsumerState<AddEditWishScreen> {
               ChoiceChip(
                 label: Text(category),
                 selected: _category == category,
-                onSelected: (_) => setState(() => _category = category),
+                onSelected: (_) {
+                  if (_saving) return;
+                  setState(() => _category = category);
+                },
               ),
             ActionChip(label: const Text('+ 自定义'), onPressed: _addCategory),
           ],
@@ -154,7 +182,10 @@ class _AddEditWishScreenState extends ConsumerState<AddEditWishScreen> {
               ? null
               : IconButton(
                   tooltip: '清除日期',
-                  onPressed: () => setState(() => _targetDate = null),
+                  onPressed: () {
+                    if (_saving) return;
+                    setState(() => _targetDate = null);
+                  },
                   icon: const Icon(Icons.close_rounded, size: 20),
                 ),
         ),
@@ -165,7 +196,10 @@ class _AddEditWishScreenState extends ConsumerState<AddEditWishScreen> {
               for (final status in WishStatus.values) status: status.label,
             },
             value: _status,
-            onChanged: (status) => setState(() => _status = status),
+            onChanged: (status) {
+              if (_saving) return;
+              setState(() => _status = status);
+            },
           ),
         ],
       ],
