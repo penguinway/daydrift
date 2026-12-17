@@ -12,11 +12,11 @@ flutter build apk --release  # Build release APK
 flutter build apk --release --split-per-abi  # Build split APKs (for release)
 ```
 
-Requires Java 17 and Flutter 3.41.4+. Android core library desugaring is enabled.
+Requires JDK 17–21 (Gradle 8.14 does not support JDK 25) and Flutter 3.41.4+. Android core library desugaring is enabled. The server builds with stable Rust, Cargo and a C compiler (`cd server && cargo test --locked`).
 
 ## Release Process
 
-Push a git tag `v*.*.*` to trigger CI which builds split APKs and creates a GitHub Release.
+Push a git tag `v*.*.*` to trigger CI which builds `arm64-v8a` and `armeabi-v7a` split APKs and creates a GitHub Release. (Note: `android/app/build.gradle.kts` still uses debug signing for release; configure a persistent release keystore before public distribution.)
 
 ## Architecture
 
@@ -25,34 +25,37 @@ Push a git tag `v*.*.*` to trigger CI which builds split APKs and creates a GitH
 **Data flow**: Screen → Provider (AsyncNotifier) → Repository → SharedPreferences (JSON serialized).
 
 **Layer structure**:
-- `models/` — Data classes with `toJson`/`fromJson`/`copyWith`
-- `repositories/` — SharedPreferences persistence (one per domain)
-- `providers/` — Riverpod AsyncNotifiers (one per domain)
-- `screens/` — Full-page widgets (ConsumerWidget/ConsumerStatefulWidget)
-- `widgets/` — Reusable UI components
-- `services/` — Singleton services (notifications, realtime status, Android usage stats)
+- `core/theme/` — `SoftIsland` day/night design tokens (`soft_island_theme.dart`)
+- `models/` — Data classes with `toJson`/`fromJson`/`copyWith` (`event_model`, `wish_model`, `presence_models`)
+- `repositories/` — SharedPreferences persistence (`events`, `wishes`, `presence`)
+- `providers/` — Riverpod AsyncNotifiers (`events`, `wishes`, `presence`) + `home_widget` (pushes to the Android widget; uses `ref.listen` only, because `ref.watch` recomputes on frames and there are none once the UI is destroyed)
+- `screens/` — 3-tab shell (`main_shell`) + `home_screen` (时光), `now_screen` (此刻), `us_screen` (我们), `add_edit_screen`, `add_edit_wish_screen`
+- `utils/` — `date_calculator`, `companionship` (pure rules for in-sync, encounter and trip phases)
+- `widgets/` — Reusable UI components (`event_card`, `wish_card`, `trip_card`, `resonance_glow`)
+- `services/` — `notification_service`, `location_engine` (abstract, `geolocator` + `flutter_map` + WGS84/GCJ-02), `presence_sync_service` (HTTP/WS + Android `com.ufomiao.love_time/presence` MethodChannel), `home_widget_service` (`com.ufomiao.love_time/widget` MethodChannel)
+- `android/.../kotlin/` — `DevicePresenceCollector.kt` (screen/lock state, `UsageEvents`, battery/audio) and `CompanionForegroundService.kt` (notification bar companion banner + pause action), `CompanionWidgetProvider.kt` (4x2 home screen widget)
 
-**Navigation**: `MainShell` with `BottomNavigationBar` + `IndexedStack` (tabs: 时光, 心愿, TA). Sub-pages use imperative `Navigator.push`.
+**Navigation**: `MainShell` with floating 3-tab capsule + `IndexedStack` (tabs in order: **时光**, **此刻**, **我们** + day/night toggle; default tab is **时光**). Sub-pages use imperative `Navigator.push`. Tapping the home screen widget pops to the shell and opens 此刻.
 
 **Domains**:
-1. Events (纪念日) — date tracking with day counting, optional local notification reminders
-2. Wishes (心愿单) — wishlist with categories, status flow (todo → planning → completed)
-3. Partner status (TA在干嘛) — paired user login, Android foreground-app reporting, WebSocket status updates via `server/`
+1. 时光 (`home_screen`) — Segmented view combining Events (纪念日: elapsed days, future countdowns, milestones, local reminders with Feb 29 → Feb 28 in non-leap years) and Wishes (心愿清单: categories, status flow, one-tap conversion of completed wish to anniversary)
+2. 此刻 (`now_screen`) — Full-screen soft map (`flutter_map`), partner/self bubbles with foreground app badge & mood, heartbeat/poke nudges, expandable frosted island drawer, on-demand `viewer_active` cadence, in-sync glow, encounter prompt, trip guard (回家护航) cards
+3. 我们 (`us_screen`) — Self-hosted server URL, 6-digit invite code pairing & unpairing, 3-tier location/app privacy granularity (default fuzzy), sensitive app blacklist, companion notification preview & 1h pause, guard permission self-check
 
-## Visual Style
+## Visual Style («柔光浮屿»)
 
-- Warm wood-grain background gradient (`#E8D5B0` → `#C8A878`)
-- Orange accent: `#FF9500`
-- Brown text: `#8B5E3C`
-- White cards with shadows
-- Font: Google Fonts Inter
-- Material 3 dark theme (seed `#5C3317`)
+- Day («晨雾瓷白»): canvas `#EEF1F6`, frosted white island surfaces, berry accent `#E85D75`, jade online `#27A07E`, ink `#181A20`
+- Night («月光海屿»): canvas `#0D111A`, dark island `#181E2D`, warm rose `#F48398`, mint online `#4DD0A8`, ink `#F3F5FA`
+- System Chinese sans-serif + `FontFeature.tabularFigures()` for counters (do not use runtime `GoogleFonts` fetching)
+- Material 3 light & dark themes explicitly paired for dialogs and pickers
 
 ## Key Conventions
 
 - All UI text is in Chinese
 - App name: 时光 · DayDrift
 - Package: `com.ufomiao.love_time`
-- Core event/wish data is local; partner status uses a self-hosted Node.js server
-- Android-only (portrait locked)
+- Core event/wish data is local; presence sync uses self-hosted Rust + SQLite server (`server/README.md`, Bearer token auth, latest-snapshot only, no history)
+- Trips share destination name, status and remaining distance (100 m steps), never coordinates; only an owner-reported arrival counts as arrived. Encounter prompts need both sides on exact location
+- Deploy the server before clients: old servers reject snapshots containing `trip`
+- Android-only (portrait locked); notifications use non-exact `inexactAllowWhileIdle` (no `SCHEDULE_EXACT_ALARM`)
 - UUID v4 for entity IDs

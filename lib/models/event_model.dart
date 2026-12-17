@@ -7,6 +7,9 @@ class EventModel {
   final int reminderHour;
   final int reminderMinute;
 
+  /// 由心愿转化而来时的心愿 ID，用于避免重复转化。
+  final String? sourceWishId;
+
   const EventModel({
     required this.id,
     required this.name,
@@ -15,6 +18,7 @@ class EventModel {
     this.reminderDaysBefore = 0,
     this.reminderHour = 8,
     this.reminderMinute = 0,
+    this.sourceWishId,
   });
 
   EventModel copyWith({
@@ -25,6 +29,7 @@ class EventModel {
     int? reminderDaysBefore,
     int? reminderHour,
     int? reminderMinute,
+    String? sourceWishId,
   }) {
     return EventModel(
       id: id ?? this.id,
@@ -34,6 +39,7 @@ class EventModel {
       reminderDaysBefore: reminderDaysBefore ?? this.reminderDaysBefore,
       reminderHour: reminderHour ?? this.reminderHour,
       reminderMinute: reminderMinute ?? this.reminderMinute,
+      sourceWishId: sourceWishId ?? this.sourceWishId,
     );
   }
 
@@ -45,6 +51,7 @@ class EventModel {
         'reminderDaysBefore': reminderDaysBefore,
         'reminderHour': reminderHour,
         'reminderMinute': reminderMinute,
+        'sourceWishId': sourceWishId,
       };
 
   factory EventModel.fromJson(Map<String, dynamic> json) => EventModel(
@@ -55,7 +62,20 @@ class EventModel {
         reminderDaysBefore: json['reminderDaysBefore'] as int? ?? 0,
         reminderHour: json['reminderHour'] as int? ?? 8,
         reminderMinute: json['reminderMinute'] as int? ?? 0,
+        sourceWishId: json['sourceWishId'] as String?,
       );
 
-  int get notificationId => id.hashCode.abs() % 2147483647;
+  /// 当天提醒的通知 ID，恒为偶数；提前提醒用相邻奇数，不同事件不会因相邻而碰撞。
+  int get notificationId => _stableHash(id) * 2;
+
+  int get advanceNotificationId => notificationId + 1;
+
+  /// 30 位 FNV-1a。String.hashCode 不保证跨版本稳定，而通知 ID 会留存在系统中。
+  static int _stableHash(String value) {
+    var hash = 0x811c9dc5;
+    for (final unit in value.codeUnits) {
+      hash = ((hash ^ unit) * 0x01000193) & 0xffffffff;
+    }
+    return (hash ^ (hash >> 30)) & 0x3fffffff;
+  }
 }

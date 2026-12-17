@@ -17,3 +17,6 @@
 
 -keep,allowobfuscation,allowshrinking class com.google.gson.reflect.TypeToken
 -keep,allowobfuscation,allowshrinking class * extends com.google.gson.reflect.TypeToken
+
+# flutter_local_notifications 通过 Gson 反序列化已调度的提醒，类名与字段名必须保留。
+-keep class com.dexterous.** { *; }

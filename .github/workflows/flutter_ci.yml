@@ -1,6 +1,6 @@
 name: Release
 
-on:
+'on':
   push:
     tags: [ 'v*.*.*' ]
 
@@ -12,6 +12,10 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+
+      - name: Run server tests
+        working-directory: server
+        run: cargo test --locked
 
       - name: Setup Java
         uses: actions/setup-java@v4

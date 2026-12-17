@@ -55,6 +55,12 @@ assets/icon/gen_icon.py
 # 计划历史（可选）
 .zcf/plan/history/
 
-# MCP 工具文件（非项目源码）
+# MCP 与协作运行记录（非项目源码）
 .spec-workflow/
 .zcf/
+.collab/
+
+# 服务端构建产物与本地 SQLite 数据库
+/server/target/
+server/*.sqlite*
+server/*.db*

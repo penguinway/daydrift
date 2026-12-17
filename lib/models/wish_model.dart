@@ -9,6 +9,9 @@ class WishModel {
   final WishStatus status;
   final DateTime createdAt;
 
+  /// 完成时间；未完成或旧数据为 null。
+  final DateTime? completedAt;
+
   const WishModel({
     required this.id,
     required this.title,
@@ -17,6 +20,7 @@ class WishModel {
     this.targetDate,
     this.status = WishStatus.todo,
     required this.createdAt,
+    this.completedAt,
   });
 
   WishModel copyWith({
@@ -27,8 +31,10 @@ class WishModel {
     DateTime? targetDate,
     WishStatus? status,
     DateTime? createdAt,
+    DateTime? completedAt,
     bool clearDescription = false,
     bool clearTargetDate = false,
+    bool clearCompletedAt = false,
   }) {
     return WishModel(
       id: id ?? this.id,
@@ -38,6 +44,7 @@ class WishModel {
       targetDate: clearTargetDate ? null : (targetDate ?? this.targetDate),
       status: status ?? this.status,
       createdAt: createdAt ?? this.createdAt,
+      completedAt: clearCompletedAt ? null : (completedAt ?? this.completedAt),
     );
   }
 
@@ -49,6 +56,7 @@ class WishModel {
         'targetDate': targetDate?.toIso8601String(),
         'status': status.name,
         'createdAt': createdAt.toIso8601String(),
+        'completedAt': completedAt?.toIso8601String(),
       };
 
   factory WishModel.fromJson(Map<String, dynamic> json) => WishModel(
@@ -61,5 +69,8 @@ class WishModel {
             : null,
         status: WishStatus.values.byName(json['status'] as String),
         createdAt: DateTime.parse(json['createdAt'] as String),
+        completedAt: json['completedAt'] != null
+            ? DateTime.parse(json['completedAt'] as String)
+            : null,
       );
 }
