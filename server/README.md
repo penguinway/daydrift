@@ -33,6 +33,40 @@
 - nudge 的 kind 取 heartbeat 或 poke。mood 的 text 最长 80 个 UTF-16 码元，空串表示清除。两者只实时转发，不离线补发。
 - 无效消息回复 `{"type":"error","error":"invalid_message"}`，不转发。解绑或注销时双方连接关闭，关闭码 4003。断线重连前可查询 GET /api/pair。客户端需响应每 30 秒一次的协议级 Ping，下一轮仍未收到 Pong 则断开。
 
+### 回家护航行程 `trip`
+
+**先升级服务端，再启用客户端行程上报。** 旧服务端会拒收包含 `trip` 键的整份快照，即使值为 null。新服务端仍接受不带该字段的旧客户端快照。
+
+HTTP 的 `POST /api/presence` 请求体与 WebSocket 的 `presence_update.data` 使用同一格式。只共享行程的快照示例如下。
+
+```json
+{
+  "trip": {
+    "id": "t1",
+    "status": "active",
+    "destination": "家",
+    "startedAt": "2026-12-17T10:00:00.000Z",
+    "etaAt": "2026-12-17T10:30:00.000Z",
+    "remainingMeters": 1200,
+    "endedAt": null
+  }
+}
+```
+
+`trip` 省略或为 null 表示无行程。每次上报都覆盖整份快照，省略该字段也会清除上一次的行程。暂停共享时发送 `{"paused":true}`，不得携带行程对象。服务端只保留最新快照，重启后可恢复，解绑或注销时清除双方快照。
+
+行程对象必须且只能包含以下七个字段。任何额外字段（包括经纬度）都会导致整份快照被拒收。客户端在本地计算剩余距离，开启护航不会改变快照顶层的位置共享权限。
+
+| 字段 | 取值 |
+| --- | --- |
+| `id` | 长度为 1–64 个 UTF-16 码元的字符串 |
+| `status` | `active`（进行中）、`arrived`（已到达）或 `cancelled`（已取消） |
+| `destination` | 地点名字符串，最多 80 个 UTF-16 码元 |
+| `startedAt` | 出发时间，UTC ISO 8601 字符串，使用 `T` 分隔并以 `Z` 或 `+00:00` 结尾 |
+| `etaAt` | 预计到达时间，格式同 `startedAt` |
+| `remainingMeters` | 剩余米数，非负整数或 null |
+| `endedAt` | 结束时间，格式同 `startedAt`，或为 null |
+
 ## 运行和存储
 
 服务端使用 Rust、Axum、Tokio 和 rusqlite。构建需要稳定版 Rust、Cargo 和 C 编译器。Cargo 会按 `Cargo.lock` 获取依赖并编译随附的 SQLite。在仓库根目录执行以下命令。

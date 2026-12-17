@@ -322,6 +322,115 @@ async fn restart_preserves_only_latest_snapshot_and_hashed_tokens() {
     );
 }
 
+fn active_trip() -> Value {
+    json!({
+        "id":"t1", "status":"active", "destination":"家",
+        "startedAt":"2023-11-14T22:00:00.123456Z", "etaAt":"2023-11-14T22:30:00Z",
+        "remainingMeters":1200, "endedAt":null
+    })
+}
+
+#[test]
+fn trip_requires_exact_fields_and_valid_values() {
+    use protocol::valid_presence;
+
+    let mut trip = active_trip();
+    trip["id"] = json!("a".repeat(64));
+    trip["destination"] = json!("🌙".repeat(40));
+    trip["remainingMeters"] = Value::Null;
+    trip["status"] = json!("cancelled");
+    trip["endedAt"] = json!("2023-11-14T22:10:00+00:00");
+    assert!(valid_presence(&json!({"trip":trip})));
+    assert!(valid_presence(&json!({"paused":true,"trip":null})));
+    for key in trip.as_object().unwrap().keys() {
+        let mut missing = trip.clone();
+        missing.as_object_mut().unwrap().remove(key);
+        assert!(!valid_presence(&json!({"trip":missing})), "{key}");
+    }
+    for (key, value) in [
+        ("id", json!("")),
+        ("id", json!("a".repeat(65))),
+        ("id", json!(1)),
+        ("status", json!("timeout")),
+        ("status", Value::Null),
+        ("destination", json!("🌙".repeat(41))),
+        ("destination", json!({"latitude":31.2})),
+        ("startedAt", json!("2023-02-29T22:00:00Z")),
+        ("startedAt", json!(1234)),
+        ("etaAt", json!("2023-11-14T22:30:00")),
+        ("etaAt", json!("2023-11-14T22:30:00+08:00")),
+        ("endedAt", json!("invalidZ")),
+        ("remainingMeters", json!(-1)),
+        ("remainingMeters", json!(1.0)),
+        ("remainingMeters", json!(0.5)),
+        ("remainingMeters", json!("1200")),
+        ("remainingMeters", json!(true)),
+        ("longitude", Value::Null),
+        ("extra", json!(1)),
+    ] {
+        let mut invalid = trip.clone();
+        invalid[key] = value;
+        assert!(!valid_presence(&json!({"trip":invalid})), "{key}");
+    }
+    let mut unknown = trip.clone();
+    unknown.as_object_mut().unwrap().remove("endedAt");
+    unknown["coordinates"] = json!([31.2, 121.5]);
+    assert!(!valid_presence(&json!({"trip":unknown})));
+}
+
+#[tokio::test]
+async fn trip_is_shared_by_http_and_ws_and_replaced_on_next_snapshot() {
+    let mut s = Server::new().await;
+    let a = s.register().await;
+    let b = s.register().await;
+    s.pair(&a, &b).await;
+    let mut trip = active_trip();
+    s.api("POST", "presence", &a, json!({"trip":trip}), 200)
+        .await;
+    s.restart().await;
+    let snapshot = s.presence(&b).await;
+    assert_eq!(snapshot["trip"], trip);
+    let mut sender = s.ws(&a).await;
+    let mut peer = s.ws(&b).await;
+    assert_eq!(receive(&mut peer).await["data"], snapshot);
+
+    let mut with_coords = trip.clone();
+    with_coords["latitude"] = json!(31.2);
+    for data in [
+        json!({"trip":false}),
+        json!({"trip":with_coords}),
+        json!({"paused":true,"trip":trip}),
+    ] {
+        s.api("POST", "presence", &a, data.clone(), 400).await;
+        send(&mut sender, json!({"type":"presence_update","data":data})).await;
+        assert_eq!(receive(&mut sender).await["error"], "invalid_message");
+    }
+    assert_eq!(s.presence(&b).await, snapshot);
+    trip["status"] = json!("arrived");
+    trip["remainingMeters"] = json!(0);
+    trip["endedAt"] = json!("2023-11-14T22:13:00Z");
+    send(
+        &mut sender,
+        json!({"type":"presence_update","data":{"trip":trip}}),
+    )
+    .await;
+    assert_eq!(receive(&mut peer).await["data"]["trip"], trip);
+    assert_eq!(s.presence(&b).await["trip"], trip);
+    s.api("POST", "presence", &a, json!({"trip":null}), 200)
+        .await;
+    assert_eq!(
+        receive(&mut peer).await["data"].get("trip"),
+        Some(&Value::Null)
+    );
+    s.api("POST", "presence", &a, json!({"trip":trip}), 200)
+        .await;
+    s.api("POST", "presence", &a, json!({"battery":90}), 200)
+        .await;
+    let legacy = s.presence(&b).await;
+    assert_eq!(legacy["battery"], 90);
+    assert!(legacy.get("trip").is_none());
+}
+
 #[tokio::test]
 async fn rejects_malformed_requests_and_oversized_messages() {
     let s = Server::new().await;
@@ -431,12 +540,20 @@ async fn unpair_and_revoke_drop_sessions_and_both_snapshots() {
     s.pair(&a, &b).await;
     let mut sender = s.ws(&a).await;
     let mut old_peer = s.ws(&b).await;
-    s.api("POST", "presence", &a, json!({"place":"家"}), 200)
-        .await;
+    s.api(
+        "POST",
+        "presence",
+        &a,
+        json!({"place":"家","trip":active_trip()}),
+        200,
+    )
+    .await;
     s.api("POST", "presence", &b, json!({"place":"学校"}), 200)
         .await;
     assert_eq!(receive(&mut sender).await["data"]["place"], "学校");
-    assert_eq!(receive(&mut old_peer).await["data"]["place"], "家");
+    let before_unpair = receive(&mut old_peer).await;
+    assert_eq!(before_unpair["data"]["place"], "家");
+    assert_eq!(before_unpair["data"]["trip"], active_trip());
     s.api("DELETE", "pair", &a, Value::Null, 200).await;
     closed(&mut sender, 4003).await;
     closed(&mut old_peer, 4003).await;
