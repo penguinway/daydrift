@@ -12,7 +12,7 @@ flutter build apk --release  # Build release APK
 flutter build apk --release --split-per-abi  # Build split APKs (for release)
 ```
 
-Requires JDK 17–21 (Gradle 8.14 does not support JDK 25) and Flutter 3.41.4+. Android core library desugaring is enabled. Server requires Node.js 22.13+ (`cd server && npm install && npm test`).
+Requires JDK 17–21 (Gradle 8.14 does not support JDK 25) and Flutter 3.41.4+. Android core library desugaring is enabled. The server builds with stable Rust, Cargo and a C compiler (`cd server && cargo test --locked`).
 
 ## Release Process
 
@@ -53,6 +53,6 @@ Push a git tag `v*.*.*` to trigger CI which builds `arm64-v8a` and `armeabi-v7a`
 - All UI text is in Chinese
 - App name: 时光 · DayDrift
 - Package: `com.ufomiao.love_time`
-- Core event/wish data is local; presence sync uses self-hosted Node.js + SQLite server (`server/README.md`, Bearer token auth, latest-snapshot only, no history)
+- Core event/wish data is local; presence sync uses self-hosted Rust + SQLite server (`server/README.md`, Bearer token auth, latest-snapshot only, no history)
 - Android-only (portrait locked); notifications use non-exact `inexactAllowWhileIdle` (no `SCHEDULE_EXACT_ALARM`)
 - UUID v4 for entity IDs

@@ -35,14 +35,17 @@
 
 ## 运行和存储
 
-使用 Node.js 22.13 或以上版本，依赖 Express、ws 和内置的 `node:sqlite`。在仓库根目录执行以下命令，首次安装依赖后即可运行。
+服务端使用 Rust、Axum、Tokio 和 rusqlite。构建需要稳定版 Rust、Cargo 和 C 编译器。Cargo 会按 `Cargo.lock` 获取依赖并编译随附的 SQLite。在仓库根目录执行以下命令。
 
 ```sh
 cd server
-npm install
-npm test
-npm start
+cargo test --locked
+cargo run --release --locked
 ```
+
+如需单独构建，在 `server/` 下执行 `cargo build --release --locked`，运行 `./target/release/daydrift-server` 即可。
+
+从旧版 Node.js 服务切换时，先停止旧进程，再用相同的数据库路径启动 Rust 服务。沿用 v2 表结构，无需转换数据库或重新配对。若更换运行账户，请用 `DAYDRIFT_DB` 指向原文件并检查访问权限。
 
 - 默认仅在 `127.0.0.1:3000` 监听，可通过 `HOST` 和 `PORT` 覆盖。对外提供服务时在反向代理启用 HTTPS/WSS、转发 Authorization 和 WebSocket Upgrade 头，并让空闲超时大于 60 秒。避免记录请求体、令牌、邀请码和位置。
 - 默认数据库为 `~/.daydrift/daydrift.sqlite`，可用 `DAYDRIFT_DB` 指定持久路径。每个数据库运行一个服务进程，在线连接、查看状态和频率限制仅保存在该进程内。重启后客户端需重新连接并声明查看状态。测试使用独立的临时数据库和回环随机端口。

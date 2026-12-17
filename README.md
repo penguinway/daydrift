@@ -2,7 +2,7 @@
 
 > 记录纪念日、共同心愿与彼此此刻状态的 Flutter Android 应用。
 
-时光 · DayDrift 采用 **「柔光浮屿」日夜双态视觉** 与 3 Tab 悬浮胶囊导航（**时光 / 此刻 / 我们**）：默认首页「时光」整合纪念日与心愿清单，离线完全可用；「此刻」与「我们」搭配可选自建的 Node.js + SQLite 同步服务，提供实时位置、当前前台应用与轻量陪伴互动。
+时光 · DayDrift 采用 **「柔光浮屿」日夜双态视觉** 与 3 Tab 悬浮胶囊导航（**时光 / 此刻 / 我们**）：默认首页「时光」整合纪念日与心愿清单，离线完全可用；「此刻」与「我们」搭配可选自建的 Rust + SQLite 同步服务，提供实时位置、当前前台应用与轻量陪伴互动。
 
 ---
 
@@ -32,7 +32,7 @@
 | `flutter_local_notifications` + `timezone` | 纪念日本地提醒 |
 | Dio + `web_socket_channel` | HTTP / WebSocket 同步 |
 | Android Kotlin (`UsageEvents` + `CompanionForegroundService`) | 原生前台应用、微状态采集与通知栏看台 |
-| Node.js 22.13+ (`Express` + `ws` + `node:sqlite`) | 令牌鉴权、单快照同步服务端 |
+| Rust（Axum + Tokio + rusqlite） | 令牌鉴权、单快照同步服务端 |
 
 ---
 
@@ -58,13 +58,12 @@ flutter build apk --release --split-per-abi
 
 ### 服务端
 
-环境要求：Node.js 22.13+（使用内置 `node:sqlite`，默认数据库位于 `~/.daydrift/daydrift.sqlite`）。
+构建需要稳定版 Rust、Cargo 和 C 编译器。SQLite 随服务编译，默认数据库位于 `~/.daydrift/daydrift.sqlite`。
 
 ```bash
 cd server
-npm install
-npm test
-npm start
+cargo test --locked
+cargo run --release --locked
 ```
 
 服务默认监听 `127.0.0.1:3000`（可通过 `HOST`、`PORT`、`DAYDRIFT_DB` 配置）。
@@ -86,7 +85,7 @@ lib/
 └── widgets/                     # 纪念日卡片、心愿卡片
 
 android/                         # Android 权限、Gradle、原生采集与 CompanionForegroundService
-server/                          # Express + WebSocket + SQLite 同步服务与集成测试
+server/                          # Axum + WebSocket + SQLite 同步服务与集成测试
 test/                            # Flutter 单元测试与 Widget 测试（94 项）
 docs/                            # 安装使用说明与历史设计文档
 ```

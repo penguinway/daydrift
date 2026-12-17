@@ -9,11 +9,11 @@ This repository is a Flutter Android app for `时光 · DayDrift`, plus an optio
 - `lib/screens/`, `widgets/`, and `services/` hold the 3-tab shell (`时光` / `此刻` / `我们`), reusable UI, local notifications, abstract location engine, and realtime presence sync.
 - `test/` contains unit and widget tests (`android_manifest_test.dart`, `date_calculator_test.dart`, `events_provider_test.dart`, `presence_models_test.dart`, `widget_test.dart`).
 - `assets/` stores app assets such as launcher icons.
-- `android/` contains platform config and Kotlin presence collector / `CompanionForegroundService`; `server/` contains the Node.js + SQLite sync service; `docs/` contains user guides and design notes.
+- `android/` contains platform config and Kotlin presence collector / `CompanionForegroundService`; `server/` contains the Rust + SQLite sync service; `docs/` contains user guides and design notes.
 
 ## Build, Test, and Development Commands
 
-Run commands from the repository root unless noted (requires Flutter 3.41.4+ and JDK 17–21; Gradle 8.14 does not support JDK 25): `flutter pub get` installs dependencies, `flutter analyze` runs `flutter_lints`, `flutter test` runs tests, and `flutter run` launches a device or emulator build. Use `flutter build apk --release --split-per-abi` for release APKs. For the server (Node.js 22.13+), run `cd server && npm install`, `npm test` for integration tests, `npm run dev` for watch mode, or `npm start` for normal startup.
+Run commands from the repository root unless noted (requires Flutter 3.41.4+ and JDK 17–21; Gradle 8.14 does not support JDK 25): `flutter pub get` installs dependencies, `flutter analyze` runs `flutter_lints`, `flutter test` runs tests, and `flutter run` launches a device or emulator build. Use `flutter build apk --release --split-per-abi` for release APKs. The server requires stable Rust, Cargo and a C compiler for bundled SQLite. From `server/`, run `cargo test --locked` for isolated integration tests or `cargo run --release --locked` to start the server.
 
 ## Coding Style & Naming Conventions
 

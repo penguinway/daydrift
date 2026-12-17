@@ -6,7 +6,7 @@
 
 - 客户端：Android 手机或 Android 模拟器。
 - 离线功能：「时光」页中的纪念日、提醒与心愿清单均可完全离线使用。
-- 实时陪伴功能：「此刻」页的实时位置、前台应用与轻互动需要一台双方手机可访问的 Node.js 服务端。
+- 实时陪伴功能：「此刻」页的实时位置、前台应用与轻互动需要一台双方手机可访问的 Rust 服务端。
 
 ## 1. 安装客户端
 
@@ -35,13 +35,12 @@ flutter build apk --release --split-per-abi
 
 ## 2. 启动实时同步服务（可选）
 
-仅使用「此刻」双人实时状态时才需要服务端。环境要求 **Node.js 22.13+**。
+仅使用「此刻」双人实时状态时才需要服务端。从源码构建需要稳定版 Rust、Cargo 和 C 编译器。
 
 ```bash
 cd server
-npm install
-npm test
-npm start
+cargo test --locked
+cargo run --release --locked
 ```
 
 - 默认监听 `127.0.0.1:3000`（可通过 `HOST` / `PORT` 覆盖），数据持久化保存在 `~/.daydrift/daydrift.sqlite`（可通过 `DAYDRIFT_DB` 指定），重启后配对与最新快照不丢失。
