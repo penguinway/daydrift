@@ -16,7 +16,9 @@ Requires JDK 17–21 (Gradle 8.14 does not support JDK 25) and Flutter 3.41.4+. 
 
 ## Release Process
 
-Push a git tag `v*.*.*` to trigger CI which builds `arm64-v8a` and `armeabi-v7a` split APKs and creates a GitHub Release. (Note: `android/app/build.gradle.kts` still uses debug signing for release; configure a persistent release keystore before public distribution.)
+Push a git tag `v*.*.*` to trigger CI which builds `arm64-v8a` and `armeabi-v7a` split APKs and creates a GitHub Release. Releases are signed with a fixed keystore (from 2.0.1): CI restores it from the `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` secrets into `android/key.properties`, and fails if the APK certificate SHA-256 differs from the pinned value in `flutter_ci.yml`. Locally, release builds without `android/key.properties` fall back to debug signing. Never commit the keystore or `key.properties`.
+
+The launcher icon is a hand-written adaptive vector icon (`res/drawable/ic_launcher_{background,foreground,monochrome}.xml`) with SVG sources in `assets/icon/adaptive/`; the `mipmap-*/ic_launcher.png` files are only for API 24–25.
 
 ## Architecture
 

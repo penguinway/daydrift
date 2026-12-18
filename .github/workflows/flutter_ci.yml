@@ -39,8 +39,40 @@ jobs:
       - name: Run tests
         run: flutter test
 
+      - name: Restore release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then echo "::error::缺少发布密钥 Secret：$name"; exit 1; fi
+          done
+          keystore="$RUNNER_TEMP/release.jks"
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          {
+            echo "storeFile=$keystore"
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > android/key.properties
+
       - name: Build split APKs
         run: flutter build apk --release --split-per-abi
+
+      - name: Verify release signature
+        # 证书指纹固定，换了密钥就无法覆盖安装，这里直接拦下。
+        env:
+          EXPECTED_CERT_SHA256: 9fbb3e69b1d0308a5d5a822877856266f342f09fdea7e253171c2dd3b7e9bf96
+        run: |
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          expected="$EXPECTED_CERT_SHA256"
+          for apk in build/app/outputs/flutter-apk/app-*-release.apk; do
+            actual=$("$apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+            echo "$apk: $actual"
+            [ "$actual" = "$expected" ] || { echo "::error::$apk 的签名证书与发布密钥不符"; exit 1; }
+          done
 
       - name: Get tag version
         id: tag
