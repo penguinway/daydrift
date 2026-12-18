@@ -20,6 +20,12 @@ enum PresenceErrorKind {
 
   /// 服务端不接受快照内容，通常是版本过旧。
   rejected,
+
+  /// 服务端没有此接口，需要升级。
+  unsupported,
+
+  /// 服务端为这对配对保存的共享条目已达上限。
+  storageFull,
   server,
 }
 
@@ -67,6 +73,11 @@ class MoodReceived extends SyncEvent {
 class NudgeReceived extends SyncEvent {
   const NudgeReceived(this.kind);
   final NudgeKind kind;
+}
+
+/// 对方修改了共享的纪念日或心愿，需要拉取。
+class SharedDataChanged extends SyncEvent {
+  const SharedDataChanged();
 }
 
 /// 服务端是否接受行程。不支持时其余快照内容照常上报。
@@ -453,6 +464,8 @@ class PresenceSyncService {
           _emit(MoodReceived(data['text'] as String));
         case 'nudge':
           _emit(NudgeReceived(NudgeKind.values.byName(data['kind'] as String)));
+        case 'sync':
+          _emit(const SharedDataChanged());
       }
     } catch (e) {
       // 单条消息异常不影响连接；只记录类型，避免位置等内容进入日志。
@@ -576,6 +589,32 @@ class PresenceSyncService {
     }
   }
 
+  // === 共享数据 ===
+
+  /// 同步双方共享的纪念日与心愿，协议见 server/README.md 的 POST /api/sync。
+  ///
+  /// 返回服务端响应和发起时的配对对象，调用方据此丢弃已失效配对的结果。
+  Future<({Map<String, dynamic> json, String partnerId})> syncShared(
+    Map<String, dynamic> body,
+  ) async {
+    final auth = _credentials;
+    final partnerId = auth?.partnerId;
+    if (auth == null || partnerId == null) {
+      throw const PresenceException(PresenceErrorKind.forbidden, '尚未配对');
+    }
+    try {
+      final json = await _authorized('POST', '/api/sync', auth, body: body);
+      return (json: json, partnerId: partnerId);
+    } on PresenceException catch (e) {
+      if (e.kind == PresenceErrorKind.forbidden && !_disposed) {
+        // 可能已被对方解绑，重新核对配对关系。
+        _disconnect();
+        unawaited(connect());
+      }
+      rethrow;
+    }
+  }
+
   void _rejectTrip() {
     _tripRejected = true;
     _emit(const TripSupportChanged(false));
@@ -639,8 +678,13 @@ class PresenceSyncService {
           PresenceErrorKind.unauthorized, '设备凭证已失效，请重新配对'),
       403 when error == 'forbidden' =>
         const PresenceException(PresenceErrorKind.forbidden, '当前配对状态不允许此操作'),
-      400 when error == 'invalid_presence' => const PresenceException(
-          PresenceErrorKind.rejected, '服务端不支持此内容，请升级服务端'),
+      400 when error == 'invalid_presence' || error == 'invalid_sync' =>
+        const PresenceException(
+            PresenceErrorKind.rejected, '服务端不支持此内容，请升级服务端'),
+      404 when error == 'not_found' => const PresenceException(
+          PresenceErrorKind.unsupported, '服务端需要升级，才能同步纪念日和心愿'),
+      507 when error == 'storage_full' => const PresenceException(
+          PresenceErrorKind.storageFull, '共享的纪念日和心愿太多，服务器已存不下'),
       429 => const PresenceException(
           PresenceErrorKind.rateLimited, '操作太频繁，请一分钟后再试'),
       _ => _badResponse,

@@ -8,7 +8,12 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::{ApiError, Result};
+use crate::{ApiError, Result, protocol::SyncRequest};
+
+/// 每个配对最多保存的共享条目数，含墓碑。
+const MAX_ITEMS: i64 = 5000;
+/// 每次同步最多返回的条目数，其余由 more 提示继续拉取。
+const PAGE: usize = 200;
 
 pub struct Store(Connection);
 
@@ -25,6 +30,11 @@ impl Device {
 
 fn digest(value: &str) -> String {
     format!("{:x}", Sha256::digest(value))
+}
+
+/// 配对的分区键：两台设备中较小的 ID。
+fn pair_key<'a>(a: &'a str, b: &'a str) -> &'a str {
+    if a < b { a } else { b }
 }
 
 fn set_partner(db: &Connection, id: &str, partner: Option<&str>) -> Result<()> {
@@ -115,6 +125,7 @@ impl Store {
         ).optional()?.ok_or(ApiError::FORBIDDEN)?;
         set_partner(&tx, id, Some(&partner))?;
         set_partner(&tx, &partner, Some(id))?;
+        tx.execute("DELETE FROM pairs WHERE id = ?", [pair_key(id, &partner)])?;
         tx.commit()?;
         Ok(json!({"partnerId":partner}))
     }
@@ -124,6 +135,10 @@ impl Store {
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(partner) = &device.partner {
+            tx.execute(
+                "DELETE FROM pairs WHERE id = ?",
+                [pair_key(&device.id, partner)],
+            )?;
             set_partner(&tx, &device.id, None)?;
             set_partner(&tx, partner, None)?;
         } else if !revoke {
@@ -167,5 +182,108 @@ impl Store {
             return Err(ApiError::FORBIDDEN);
         }
         Ok(data)
+    }
+
+    /// 写入本端变更并返回 since 之后的全部变更（含本端刚写入的）。
+    /// 第二个返回值为新的修订号，仅在确有写入时给出，用于通知对方拉取。
+    pub fn sync(&mut self, device: &Device, request: SyncRequest) -> Result<(Value, Option<i64>)> {
+        let partner = device.partner()?;
+        let pair = pair_key(&device.id, partner);
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = tx
+            .query_row(
+                "SELECT epoch, revision FROM pairs WHERE id = ?",
+                [pair],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .optional()?;
+        let (epoch, start) = match current {
+            Some(current) => current,
+            None => {
+                let epoch = Uuid::new_v4().to_string();
+                tx.execute(
+                    "INSERT INTO pairs(id, epoch, revision) VALUES (?, ?, 0)",
+                    params![pair, epoch],
+                )?;
+                (epoch, 0)
+            }
+        };
+        if request.epoch.as_deref() != Some(epoch.as_str()) {
+            // 客户端的同步进度属于旧配对或尚未开始，不能套用到当前数据上。
+            tx.commit()?;
+            return Ok((json!({"epoch":epoch,"reset":true}), None));
+        }
+        let mut revision = start;
+        let mut count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM shared_items WHERE pair = ?",
+            [pair],
+            |row| row.get(0),
+        )?;
+        for change in request.changes {
+            let exists = tx
+                .prepare_cached(
+                    "SELECT 1 FROM shared_items WHERE pair = ? AND kind = ? AND id = ?",
+                )?
+                .exists(params![pair, change.kind, change.id])?;
+            if exists && change.if_absent {
+                continue;
+            }
+            if !exists {
+                count += 1;
+                if count > MAX_ITEMS {
+                    return Err(ApiError(
+                        axum::http::StatusCode::INSUFFICIENT_STORAGE,
+                        "storage_full",
+                    ));
+                }
+            }
+            revision += 1;
+            tx.prepare_cached(
+                "INSERT OR REPLACE INTO shared_items(pair, kind, id, revision, data) VALUES (?, ?, ?, ?, ?)",
+            )?
+            .execute(params![pair, change.kind, change.id, revision, change.data])?;
+        }
+        if revision != start {
+            tx.execute(
+                "UPDATE pairs SET revision = ? WHERE id = ?",
+                params![revision, pair],
+            )?;
+        }
+        let mut rows = tx
+            .prepare_cached(
+                "SELECT kind, id, revision, data FROM shared_items
+                 WHERE pair = ? AND revision > ? ORDER BY revision LIMIT ?",
+            )?
+            .query_map(params![pair, request.since, PAGE as i64 + 1], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let more = rows.len() > PAGE;
+        rows.truncate(PAGE);
+        let last = match rows.last() {
+            Some(row) if more => row.2,
+            _ => revision,
+        };
+        let mut changes = Vec::with_capacity(rows.len());
+        for (kind, id, _, data) in rows {
+            let data = match data {
+                Some(raw) => serde_json::from_str(&raw).map_err(|_| {
+                    eprintln!("无法解析已存储的共享条目");
+                    ApiError::INTERNAL
+                })?,
+                None => Value::Null,
+            };
+            changes.push(json!({"kind":kind,"id":id,"data":data}));
+        }
+        tx.commit()?;
+        let result = json!({"epoch":epoch,"revision":last,"more":more,"changes":changes});
+        Ok((result, (revision != start).then_some(revision)))
     }
 }
