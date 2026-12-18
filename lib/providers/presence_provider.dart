@@ -411,6 +411,8 @@ class PresenceNotifier extends AsyncNotifier<PresenceState> {
             ));
       case NudgeReceived():
         break; // 由 nudgeProvider 分发。
+      case SharedDataChanged():
+        break; // 由 sharedSyncProvider 处理。
     }
   }
 

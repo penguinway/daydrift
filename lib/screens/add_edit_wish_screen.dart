@@ -152,6 +152,7 @@ class _AddEditWishScreenState extends ConsumerState<AddEditWishScreen> {
           readOnly: _saving,
           minLines: 2,
           maxLines: 5,
+          maxLength: 500,
           decoration: const InputDecoration(hintText: '补充一点细节'),
         ),
         const IslandFieldLabel('分类'),

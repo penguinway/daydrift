@@ -9,6 +9,7 @@ import 'package:uuid/uuid.dart';
 import '../core/theme/soft_island_theme.dart';
 import '../models/presence_models.dart';
 import '../providers/presence_provider.dart';
+import '../providers/shared_sync_provider.dart';
 import 'now_screen.dart' show sharedSnapshot;
 
 /// 守护权限自检结果，回到前台时重新检查。原生侧不可用时为空。
@@ -161,7 +162,7 @@ class _PairedCard extends ConsumerWidget {
     final confirmed = await confirmIsland(
       context,
       title: '解除和 TA 的配对？',
-      message: '双方会立即停止分享，服务器上的状态也会清除。纪念日和心愿都保留在本机，不受影响。',
+      message: '双方会立即停止分享，服务器上的状态和共享的纪念日、心愿也会清除。两台手机上现有的纪念日和心愿都会保留，之后各自修改不再同步。',
       action: '解除配对',
     );
     if (!confirmed || !context.mounted) return;
@@ -206,6 +207,8 @@ class _PairedCard extends ConsumerWidget {
             SyncConnection.connecting => '正在连接服务器',
             SyncConnection.offline => '暂时没有连上服务器，会自动重试',
           }),
+          if (_sharedNote(ref.watch(sharedSyncProvider)) case final note?)
+            _Note(note),
           const SizedBox(height: 8),
           TextButton(
             key: const ValueKey('unpair'),
@@ -217,6 +220,14 @@ class _PairedCard extends ConsumerWidget {
       ),
     );
   }
+}
+
+/// 纪念日与心愿的同步状态，没有值得提示的内容时为 null。
+String? _sharedNote(SharedSyncStatus status) {
+  if (status.error case final error?) return error;
+  if (status.syncing) return '正在同步纪念日和心愿';
+  if (status.syncedAt != null) return '纪念日和心愿已与 TA 同步';
+  return null;
 }
 
 class _PairingCard extends ConsumerStatefulWidget {
@@ -271,7 +282,7 @@ class _PairingCardState extends ConsumerState<_PairingCard> {
     if (_editingServer) {
       return _Section(
         title: '先连接你们的服务器',
-        description: '位置与状态只经过你们自己部署的服务器，两个人需要填写同一个地址。',
+        description: '位置、状态以及共享的纪念日和心愿只经过你们自己部署的服务器，两个人需要填写同一个地址。',
         children: [
           TextField(
             key: const ValueKey('server-url'),

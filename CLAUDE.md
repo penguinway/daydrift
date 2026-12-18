@@ -29,8 +29,8 @@ The launcher icon is a hand-written adaptive vector icon (`res/drawable/ic_launc
 **Layer structure**:
 - `core/theme/` — `SoftIsland` day/night design tokens (`soft_island_theme.dart`)
 - `models/` — Data classes with `toJson`/`fromJson`/`copyWith` (`event_model`, `wish_model`, `presence_models`)
-- `repositories/` — SharedPreferences persistence (`events`, `wishes`, `presence`)
-- `providers/` — Riverpod AsyncNotifiers (`events`, `wishes`, `presence`) + `home_widget` (pushes to the Android widget; uses `ref.listen` only, because `ref.watch` recomputes on frames and there are none once the UI is destroyed)
+- `repositories/` — SharedPreferences persistence (`events`, `wishes`, `presence`, `shared_sync` progress + outbox)
+- `providers/` — Riverpod AsyncNotifiers (`events`, `wishes`, `presence`), `shared_sync` (Notifier syncing events/wishes with the partner) + `home_widget` (pushes to the Android widget; uses `ref.listen` only, because `ref.watch` recomputes on frames and there are none once the UI is destroyed)
 - `screens/` — 3-tab shell (`main_shell`) + `home_screen` (时光), `now_screen` (此刻), `us_screen` (我们), `add_edit_screen`, `add_edit_wish_screen`
 - `utils/` — `date_calculator`, `companionship` (pure rules for in-sync, encounter and trip phases)
 - `widgets/` — Reusable UI components (`event_card`, `wish_card`, `trip_card`, `resonance_glow`)
@@ -56,8 +56,9 @@ The launcher icon is a hand-written adaptive vector icon (`res/drawable/ic_launc
 - All UI text is in Chinese
 - App name: 时光 · DayDrift
 - Package: `com.ufomiao.love_time`
-- Core event/wish data is local; presence sync uses self-hosted Rust + SQLite server (`server/README.md`, Bearer token auth, latest-snapshot only, no history)
+- Event/wish data is stored locally and works offline; when paired, events, wishes and wish categories also sync through the server (`POST /api/sync`, per-item last-writer-wins with tombstones, `ifAbsent` union merge on first sync, WS `sync` push; `providers/shared_sync_provider.dart`). Reminder fields (`EventModel.localKeys`) are per-device and never synced. Events converted from a wish use a UUID v5 derived from the wish ID (`wishEventId`) so both phones produce the same ID; legacy duplicates per `sourceWishId` keep the smallest ID (`dedupeWishEvents`). Unpairing deletes the shared copy on the server and keeps local data
+- Presence sync uses the same self-hosted Rust + SQLite server (`server/README.md`, Bearer token auth, latest-snapshot only, no history)
 - Trips share destination name, status and remaining distance (100 m steps), never coordinates; only an owner-reported arrival counts as arrived. Encounter prompts need both sides on exact location
-- Deploy the server before clients: old servers reject snapshots containing `trip`
+- Deploy the server before clients: old servers reject snapshots containing `trip` and return 404 for `/api/sync`
 - Android-only (portrait locked); notifications use non-exact `inexactAllowWhileIdle` (no `SCHEDULE_EXACT_ALARM`)
-- UUID v4 for entity IDs
+- UUID v4 for entity IDs (except wish-converted events, see above)

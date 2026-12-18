@@ -619,3 +619,193 @@ async fn heartbeat_removes_only_silent_connections() {
     });
     assert_eq!(received["data"]["battery"], 98);
 }
+
+async fn sync(s: &Server, token: &str, body: Value) -> Value {
+    s.api("POST", "sync", token, body, 200).await
+}
+
+/// 首次同步拿到 epoch。
+async fn sync_epoch(s: &Server, token: &str) -> Value {
+    let reset = sync(s, token, json!({})).await;
+    assert_eq!(reset["reset"], true);
+    reset["epoch"].clone()
+}
+
+#[tokio::test]
+async fn shared_items_merge_on_first_sync_and_push_to_partner() {
+    let mut s = Server::new().await;
+    let a = s.register().await;
+    let b = s.register().await;
+    s.api("POST", "sync", &a, json!({}), 403).await;
+    s.pair(&a, &b).await;
+    let epoch = sync_epoch(&s, &a).await;
+    assert_eq!(sync_epoch(&s, &b).await, epoch);
+
+    // 旧 epoch 或缺失 epoch 时不写入任何变更。
+    let stale = sync(
+        &s,
+        &a,
+        json!({"epoch":"old","since":0,"changes":[{"kind":"event","id":"x","data":{}}]}),
+    )
+    .await;
+    assert_eq!(stale, json!({"epoch":epoch,"reset":true}));
+
+    let mut ws = s.ws(&b).await;
+    let first = sync(
+        &s,
+        &a,
+        json!({"epoch":epoch,"since":0,"changes":[
+            {"kind":"event","id":"e1","data":{"name":"在一起","date":"2024-05-20T00:00:00.000"},"ifAbsent":true},
+            {"kind":"category","id":"旅行","data":{},"ifAbsent":true}
+        ]}),
+    )
+    .await;
+    assert_eq!(first["revision"], 2);
+    assert_eq!(first["more"], false);
+    assert_eq!(first["changes"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        receive(&mut ws).await,
+        json!({"type":"sync","data":{"revision":2}})
+    );
+
+    // 另一端的首次合并：已有的条目以服务端为准，没有的补上。
+    let second = sync(
+        &s,
+        &b,
+        json!({"epoch":epoch,"since":0,"changes":[
+            {"kind":"event","id":"e1","data":{"name":"别的名字"},"ifAbsent":true},
+            {"kind":"wish","id":"w1","data":{"title":"看极光"},"ifAbsent":true}
+        ]}),
+    )
+    .await;
+    assert_eq!(second["revision"], 3);
+    let changes = second["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 3);
+    assert_eq!(changes[0]["data"]["name"], "在一起");
+    assert_eq!(
+        changes[2],
+        json!({"kind":"wish","id":"w1","data":{"title":"看极光"}})
+    );
+
+    // 普通变更覆盖，删除留下墓碑。重启后进度仍然有效。
+    s.restart().await;
+    let edit = sync(
+        &s,
+        &b,
+        json!({"epoch":epoch,"since":3,"changes":[
+            {"kind":"event","id":"e1","data":{"name":"改名"}},
+            {"kind":"wish","id":"w1","data":null}
+        ]}),
+    )
+    .await;
+    assert_eq!(edit["revision"], 5);
+    let pulled = sync(&s, &a, json!({"epoch":epoch,"since":2})).await;
+    assert_eq!(
+        pulled["changes"],
+        json!([
+            {"kind":"event","id":"e1","data":{"name":"改名"}},
+            {"kind":"wish","id":"w1","data":null}
+        ])
+    );
+    // 无变更的拉取不通知对方，也不推进修订号。
+    let idle = sync(&s, &a, json!({"epoch":epoch,"since":5,"changes":[]})).await;
+    assert_eq!(
+        idle,
+        json!({"epoch":epoch,"revision":5,"more":false,"changes":[]})
+    );
+}
+
+#[tokio::test]
+async fn shared_items_page_and_validate() {
+    let s = Server::new().await;
+    let a = s.register().await;
+    let b = s.register().await;
+    s.pair(&a, &b).await;
+    let epoch = sync_epoch(&s, &a).await;
+    for batch in 0..3 {
+        let changes: Vec<Value> = (0..100)
+            .map(|i| json!({"kind":"wish","id":format!("w{batch}-{i}"),"data":{"title":"x"}}))
+            .collect();
+        sync(&s, &a, json!({"epoch":epoch,"since":0,"changes":changes})).await;
+    }
+    let page = sync(&s, &b, json!({"epoch":epoch,"since":0})).await;
+    assert_eq!(page["more"], true);
+    assert_eq!(page["revision"], 200);
+    assert_eq!(page["changes"].as_array().unwrap().len(), 200);
+    let rest = sync(&s, &b, json!({"epoch":epoch,"since":200})).await;
+    assert_eq!(rest["more"], false);
+    assert_eq!(rest["revision"], 300);
+    assert_eq!(rest["changes"].as_array().unwrap().len(), 100);
+
+    let too_many: Vec<Value> = (0..101)
+        .map(|i| json!({"kind":"wish","id":format!("{i}"),"data":{}}))
+        .collect();
+    for body in [
+        json!({"epoch":epoch,"since":-1}),
+        json!({"epoch":epoch,"extra":1}),
+        json!({"epoch":epoch,"changes":too_many}),
+        json!({"epoch":epoch,"changes":[{"kind":"photo","id":"p","data":{}}]}),
+        json!({"epoch":epoch,"changes":[{"kind":"wish","id":"","data":{}}]}),
+        json!({"epoch":epoch,"changes":[{"kind":"wish","id":"w","data":[1]}]}),
+        json!({"epoch":epoch,"changes":[{"kind":"wish","id":"w","data":{},"owner":"a"}]}),
+        json!({"epoch":epoch,"changes":[{"kind":"wish","id":"w","data":{"t":"x".repeat(9000)}}]}),
+    ] {
+        s.api("POST", "sync", &a, body, 400).await;
+    }
+    // 单个请求允许超过 8 KiB，但不超过 64 KiB。
+    let big: Vec<Value> = (0..10)
+        .map(|i| json!({"kind":"wish","id":format!("big{i}"),"data":{"t":"x".repeat(4000)}}))
+        .collect();
+    sync(&s, &a, json!({"epoch":epoch,"since":300,"changes":big})).await;
+    let huge: Vec<Value> = (0..20)
+        .map(|i| json!({"kind":"wish","id":format!("huge{i}"),"data":{"t":"x".repeat(4000)}}))
+        .collect();
+    s.api(
+        "POST",
+        "sync",
+        &a,
+        json!({"epoch":epoch,"changes":huge}),
+        413,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn unpair_and_revoke_clear_shared_items() {
+    let s = Server::new().await;
+    let a = s.register().await;
+    let b = s.register().await;
+    s.pair(&a, &b).await;
+    let epoch = sync_epoch(&s, &a).await;
+    sync(
+        &s,
+        &a,
+        json!({"epoch":epoch,"changes":[{"kind":"event","id":"e","data":{}}]}),
+    )
+    .await;
+    s.api("DELETE", "pair", &b, Value::Null, 200).await;
+    s.pair(&a, &b).await;
+    // 重新配对得到新的 epoch，旧数据已清除。
+    let renewed = sync(&s, &a, json!({"epoch":epoch})).await;
+    assert_eq!(renewed["reset"], true);
+    assert_ne!(renewed["epoch"], epoch);
+    let fresh = sync(&s, &b, json!({"epoch":renewed["epoch"]})).await;
+    assert_eq!(fresh["changes"], json!([]));
+    sync(
+        &s,
+        &b,
+        json!({"epoch":renewed["epoch"],"changes":[{"kind":"event","id":"e","data":{}}]}),
+    )
+    .await;
+
+    s.api("DELETE", "device", &a, Value::Null, 200).await;
+    let db = rusqlite::Connection::open(s.dir.path().join("test.sqlite")).unwrap();
+    let count = |table: &str| -> i64 {
+        db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(count("pairs"), 0);
+    assert_eq!(count("shared_items"), 0);
+}

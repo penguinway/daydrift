@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::{
     ApiError, App, Result, Service,
-    protocol::{MAX_PAYLOAD, bearer, valid_presence},
+    protocol::{MAX_PAYLOAD, MAX_SYNC_PAYLOAD, bearer, parse_sync, valid_presence},
     ws,
 };
 
@@ -114,7 +114,12 @@ async fn dispatch(app: App, ip: IpAddr, req: Request) -> Result<Response> {
             ));
         }
     }
-    let bytes = to_bytes(body, MAX_PAYLOAD)
+    let limit = if path == "/api/sync" {
+        MAX_SYNC_PAYLOAD
+    } else {
+        MAX_PAYLOAD
+    };
+    let bytes = to_bytes(body, limit)
         .await
         .map_err(|_| ApiError(StatusCode::PAYLOAD_TOO_LARGE, "invalid_request"))?;
     let data = if bytes.is_empty() {
@@ -153,8 +158,8 @@ impl Service {
         if path.starts_with("/api/admin/") {
             return Err(ApiError::FORBIDDEN);
         }
-        let accepts_data =
-            method == Method::POST && matches!(path, "/api/pair/join" | "/api/presence");
+        let accepts_data = method == Method::POST
+            && matches!(path, "/api/pair/join" | "/api/presence" | "/api/sync");
         if !accepts_data && data != json!({}) {
             return Err(ApiError::bad("unexpected_body"));
         }
@@ -204,6 +209,18 @@ impl Service {
                 }
                 self.publish(&device, data)?;
                 Ok(json!({"ok":true}))
+            }
+            (Method::POST, "/api/sync") => {
+                device.partner()?;
+                let request = parse_sync(&data).ok_or(ApiError::bad("invalid_sync"))?;
+                let (result, revision) = self.db.sync(&device, request)?;
+                if let Some(revision) = revision {
+                    self.clients.notify(
+                        device.partner()?,
+                        json!({"type":"sync","data":{"revision":revision}}),
+                    );
+                }
+                Ok(result)
             }
             _ => Err(ApiError(StatusCode::NOT_FOUND, "not_found")),
         }

@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'core/theme/soft_island_theme.dart';
 import 'providers/home_widget_provider.dart';
+import 'providers/shared_sync_provider.dart';
 import 'screens/main_shell.dart';
 import 'services/notification_service.dart';
 
@@ -28,6 +29,8 @@ class LoveTimeApp extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     // 启动小组件推送。其值恒定，不会引起重建；界面销毁后推送仍由自身的监听驱动。
     ref.watch(homeWidgetProvider);
+    // 启动纪念日与心愿的双端同步。只监听不重建，状态由「我们」页展示。
+    ref.listen(sharedSyncProvider, (_, _) {});
     return MaterialApp(
       title: '时光 · DayDrift',
       debugShowCheckedModeBanner: false,

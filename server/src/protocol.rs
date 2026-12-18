@@ -2,6 +2,11 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 pub const MAX_PAYLOAD: usize = 8 * 1024;
+/// POST /api/sync 的请求体上限，首次同步需要一次上传较多条目。
+pub const MAX_SYNC_PAYLOAD: usize = 64 * 1024;
+/// 单个共享条目序列化后的上限。
+const MAX_ITEM: usize = 8 * 1024;
+const MAX_CHANGES: usize = 100;
 
 pub fn bearer(header: &str) -> Option<&str> {
     let (scheme, token) = header.split_once(' ')?;
@@ -84,6 +89,96 @@ pub fn valid_presence(data: &Value) -> bool {
             _ => return false,
         };
         valid || value.is_null()
+    })
+}
+
+pub struct SyncChange {
+    pub kind: &'static str,
+    pub id: String,
+    /// 序列化后的 JSON 对象，None 表示删除。
+    pub data: Option<String>,
+    /// 为 true 时仅在服务端尚无该条目（含墓碑）时写入，用于配对后的首次合并。
+    pub if_absent: bool,
+}
+
+pub struct SyncRequest {
+    pub epoch: Option<String>,
+    pub since: i64,
+    pub changes: Vec<SyncChange>,
+}
+
+fn sync_change(value: &Value) -> Option<SyncChange> {
+    let fields = value.as_object()?;
+    if !fields
+        .keys()
+        .all(|key| matches!(key.as_str(), "kind" | "id" | "data" | "ifAbsent"))
+    {
+        return None;
+    }
+    let kind = match fields.get("kind")?.as_str()? {
+        "event" => "event",
+        "wish" => "wish",
+        "category" => "category",
+        _ => return None,
+    };
+    let id = fields.get("id")?;
+    if !text(id, 64) || id == "" {
+        return None;
+    }
+    let data = match fields.get("data") {
+        None | Some(Value::Null) => None,
+        Some(object @ Value::Object(_)) => {
+            let raw = object.to_string();
+            if raw.len() > MAX_ITEM {
+                return None;
+            }
+            Some(raw)
+        }
+        Some(_) => return None,
+    };
+    let if_absent = match fields.get("ifAbsent") {
+        None => false,
+        Some(flag) => flag.as_bool()?,
+    };
+    Some(SyncChange {
+        kind,
+        id: id.as_str()?.to_owned(),
+        data,
+        if_absent,
+    })
+}
+
+pub fn parse_sync(data: &Value) -> Option<SyncRequest> {
+    let fields = data.as_object()?;
+    if !fields
+        .keys()
+        .all(|key| matches!(key.as_str(), "epoch" | "since" | "changes"))
+    {
+        return None;
+    }
+    let epoch = match fields.get("epoch") {
+        None | Some(Value::Null) => None,
+        Some(value) if text(value, 64) => Some(value.as_str()?.to_owned()),
+        Some(_) => return None,
+    };
+    let since = match fields.get("since") {
+        None => 0,
+        Some(value) => i64::try_from(value.as_u64()?).ok()?,
+    };
+    let changes = match fields.get("changes") {
+        None => Vec::new(),
+        Some(list) => {
+            let list = list.as_array()?;
+            if list.len() > MAX_CHANGES {
+                return None;
+            }
+            list.iter().map(sync_change).collect::<Option<_>>()?
+        }
+    };
+    Some(SyncRequest {
+        epoch,
+        since,
+        changes,
     })
 }
 
