@@ -16,6 +16,8 @@
 2. 现代 Android 手机优先选择 `app-arm64-v8a-release.apk`；旧设备选择 `app-armeabi-v7a-release.apk`。
 3. 传到手机打开安装，按提示允许安装未知来源应用。
 
+> **从 2.0.0 及更早版本升级到 2.0.1 时需要先卸载旧版。** 旧版本每次发布都用不同的临时密钥签名，系统会拒绝覆盖安装。从 2.0.1 起改用固定的发布密钥，以后的版本可以直接覆盖升级。卸载会清空本机的纪念日和心愿，请先记录下来；配对信息在服务端，重新输入服务器地址并配对即可恢复。
+
 ### 从源码构建安装
 
 本机需要 Flutter 3.41.4+、JDK 17–21（Gradle 8.14 不支持 JDK 25）、Android SDK。
@@ -31,7 +33,7 @@ flutter run
 flutter build apk --release --split-per-abi
 ```
 
-产物位于 `build/app/outputs/flutter-apk/`。
+产物位于 `build/app/outputs/flutter-apk/`。没有 `android/key.properties` 时使用调试签名，这样的包不能覆盖安装 Release 版本。
 
 ## 2. 启动实时同步服务（可选）
 
