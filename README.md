@@ -38,7 +38,7 @@
 | `flutter_local_notifications` + `timezone` | 纪念日本地提醒 |
 | Dio + `web_socket_channel` | HTTP / WebSocket 同步 |
 | Android Kotlin (`UsageEvents` + `CompanionForegroundService`) | 原生前台应用、微状态采集与通知栏看台 |
-| Rust（Axum + Tokio + rusqlite） | 令牌鉴权、单快照同步服务端 |
+| Rust（Axum + Tokio + rusqlite） | 令牌鉴权、实时状态单快照与双人共享数据同步服务端 |
 
 ---
 
@@ -46,7 +46,7 @@
 
 完整安装、服务端启动、6 位码配对与权限配置步骤见 [安装使用说明](docs/installation-guide.md)；服务端 HTTP/WS 协议与环境变量见 [server/README.md](server/README.md)。
 
-**升级到二期版本时，先升级服务端，再更新双方的客户端。** 旧服务端会拒收行程，客户端会提示「服务端需要升级，暂时无法共享行程」，其余状态仍正常同步。
+**升级前请先升级服务端，再更新双方的客户端。** 旧服务端会拒收「回家护航」行程（提示「服务端需要升级，暂时无法共享行程」），也不支持纪念日与心愿的双人同步（「我们」页提示「服务端需要升级，才能同步纪念日和心愿」），其余状态仍正常同步。
 
 应用进程被系统结束后，本机收不到护航通知，也无法上报自己的行程，重新打开应用后才会恢复。护航不能代替紧急联络。
 
@@ -88,7 +88,7 @@ lib/
 ├── core/theme/                  # 「柔光浮屿」日夜双态 Design Token
 ├── models/                      # Event / Wish / Presence 数据模型与脱敏逻辑
 ├── repositories/                # SharedPreferences 本地读写
-├── providers/                   # Riverpod 状态（events / wishes / presence）与小组件推送（home_widget）
+├── providers/                   # Riverpod 状态（events / wishes / presence / shared_sync）与小组件推送（home_widget）
 ├── screens/                     # MainShell、时光、此刻、我们、纪念日/心愿编辑页
 ├── services/                    # 本地通知、抽象定位引擎、实时同步、小组件与原生通道桥接
 ├── utils/                       # UTC 日期计算，以及同频、见面与护航的判定规则

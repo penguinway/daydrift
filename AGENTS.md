@@ -5,9 +5,9 @@
 This repository is a Flutter Android app for `时光 · DayDrift`, plus an optional realtime status server.
 
 - `lib/main.dart` boots the app and `lib/core/theme/soft_island_theme.dart` defines the day/night theme tokens.
-- `lib/models/`, `repositories/`, and `providers/` hold JSON models, SharedPreferences persistence, and Riverpod state (`events`, `wishes`, `presence`, plus `home_widget`, which pushes to the Android widget and must not depend on frames). `lib/utils/` holds date math and the in-sync, encounter and trip rules.
+- `lib/models/`, `repositories/`, and `providers/` hold JSON models, SharedPreferences persistence, and Riverpod state (`events`, `wishes`, `presence`, `shared_sync` for paired event/wish/category sync, plus `home_widget`, which pushes to the Android widget and must not depend on frames). `lib/utils/` holds date math and the in-sync, encounter and trip rules.
 - `lib/screens/`, `widgets/`, and `services/` hold the 3-tab shell (`时光` / `此刻` / `我们`), reusable UI, local notifications, abstract location engine, realtime presence sync, and the home screen widget bridge.
-- `test/` contains unit and widget tests (`android_manifest_test.dart`, `companionship_test.dart`, `date_calculator_test.dart`, `events_provider_test.dart`, `home_widget_provider_test.dart`, `home_widget_service_test.dart`, `presence_models_test.dart`, `widget_test.dart`).
+- `test/` contains unit and widget tests (`android_manifest_test.dart`, `companionship_test.dart`, `date_calculator_test.dart`, `events_provider_test.dart`, `home_widget_provider_test.dart`, `home_widget_service_test.dart`, `presence_models_test.dart`, `shared_sync_test.dart`, `widget_test.dart`).
 - `assets/` stores app assets such as launcher icons.
 - `android/` contains platform config and Kotlin presence collector / `CompanionForegroundService` / `CompanionWidgetProvider`; `server/` contains the Rust + SQLite sync service; `docs/` contains user guides and design notes.
 
@@ -31,4 +31,4 @@ For pull requests, include a short description, test results, linked issue or sp
 
 ## Security & Configuration Tips
 
-The app stores events, wishes, and local preferences on device. Do not commit secrets, signing keys, or machine-specific Android files. The sync server persists devices, 6-digit pair codes, and latest-only presence snapshots in SQLite with Bearer token auth (no location history); keep protocol and auth details in `server/README.md`. Trips must never carry coordinates. Deploy the server before clients, because old servers reject snapshots containing `trip`.
+The app stores events, wishes, and local preferences on device (reminder settings never leave the device). Do not commit secrets, signing keys, or machine-specific Android files. The sync server persists devices, 6-digit pair codes, latest-only presence snapshots (no location history), and paired shared events/wishes/categories (`POST /api/sync`, cleared on unpair) in SQLite with Bearer token auth; keep protocol and auth details in `server/README.md`. Trips must never carry coordinates. Deploy the server before clients, because old servers reject snapshots containing `trip` and return 404 for `/api/sync`.
