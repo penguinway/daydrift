@@ -30,3 +30,9 @@ CREATE TABLE IF NOT EXISTS shared_items (
   PRIMARY KEY (pair, kind, id)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS shared_revision ON shared_items(pair, revision);
+-- 已写入的操作标识，用于忽略响应丢失后的重发。随配对一起删除。
+CREATE TABLE IF NOT EXISTS shared_ops (
+  pair TEXT NOT NULL REFERENCES pairs(id) ON DELETE CASCADE,
+  op TEXT NOT NULL,
+  PRIMARY KEY (pair, op)
+) STRICT, WITHOUT ROWID;

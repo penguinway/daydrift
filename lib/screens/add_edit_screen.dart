@@ -99,10 +99,18 @@ class _AddEditScreenState extends ConsumerState<AddEditScreen> {
     try {
       if (event.reminderEnabled) await NotificationService().requestPermission();
       final notifier = ref.read(eventsProvider.notifier);
-      await (_isEditing
-          ? notifier.updateEvent(event)
-          : notifier.addEvent(event));
+      var saved = true;
+      if (_isEditing) {
+        saved = await notifier.updateEvent(event, from: widget.event!);
+      } else {
+        await notifier.addEvent(event);
+      }
       if (!mounted) return;
+      if (!saved) {
+        setState(() => _saving = false);
+        showIslandToast(messenger, '这个纪念日已被 TA 删除，修改没有保存');
+        return;
+      }
       showIslandToast(messenger, _isEditing ? '纪念日已保存' : '纪念日已添加');
       IslandFormPage.finishRoute<void>(context);
     } catch (e) {

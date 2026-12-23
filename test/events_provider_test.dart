@@ -144,11 +144,17 @@ void main() {
 
       final events = container.read(eventsProvider.notifier);
       await expectLater(events.addEvent(event('new')), throwsA(anything));
-      await expectLater(events.updateEvent(event('new')), throwsA(anything));
+      await expectLater(
+        events.updateEvent(event('new'), from: event('new')),
+        throwsA(anything),
+      );
       await expectLater(events.deleteEvent('new'), throwsA(anything));
       final wishes = container.read(wishesProvider.notifier);
       await expectLater(wishes.addWish(wish('new')), throwsA(anything));
-      await expectLater(wishes.updateWish(wish('new')), throwsA(anything));
+      await expectLater(
+        wishes.updateWish(wish('new'), from: wish('new')),
+        throwsA(anything),
+      );
       await expectLater(wishes.deleteWish('new'), throwsA(anything));
 
       final prefs = await SharedPreferences.getInstance();
@@ -230,7 +236,7 @@ void main() {
       expect(created.date, DateTime(2026, 3, 4));
 
       // 编辑页构造的事件不含 sourceWishId。
-      await notifier.updateEvent(event(created.id));
+      await notifier.updateEvent(event(created.id), from: created);
       expect((await notifier.addEventFromWish(done)).created, isFalse);
       expect(await storedIds('events'), [created.id]);
     });
@@ -250,12 +256,13 @@ void main() {
 
       await notifier.addWish(wish('w'));
       expect(completedAt(), isNull);
-      await notifier.updateWish(wish('w', status: WishStatus.completed));
+      final done = wish('w', status: WishStatus.completed);
+      await notifier.updateWish(done, from: wish('w'));
       final first = completedAt();
       expect(first, isNotNull);
-      await notifier.updateWish(wish('w', status: WishStatus.completed));
+      await notifier.updateWish(done, from: done);
       expect(completedAt(), first);
-      await notifier.updateWish(wish('w'));
+      await notifier.updateWish(wish('w'), from: done);
       expect(completedAt(), isNull);
     });
   });

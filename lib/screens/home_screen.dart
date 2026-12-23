@@ -300,7 +300,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     };
     final saved = await _run(() => ref
         .read(wishesProvider.notifier)
-        .updateWish(wish.copyWith(status: next)));
+        .updateWish(wish.copyWith(status: next), from: wish));
     _busyWishes.remove(wish.id);
     if (saved && mounted && next == WishStatus.completed) {
       await _celebrate(wish.id);

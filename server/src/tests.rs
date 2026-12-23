@@ -809,3 +809,416 @@ async fn unpair_and_revoke_clear_shared_items() {
     assert_eq!(count("pairs"), 0);
     assert_eq!(count("shared_items"), 0);
 }
+
+fn shared_ops(s: &Server) -> i64 {
+    rusqlite::Connection::open(s.dir.path().join("test.sqlite"))
+        .unwrap()
+        .query_row("SELECT count(*) FROM shared_ops", [], |row| row.get(0))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn repeated_operations_are_applied_once_per_pairing() {
+    let mut s = Server::new().await;
+    let a = s.register().await;
+    let b = s.register().await;
+    s.pair(&a, &b).await;
+    let epoch = sync_epoch(&s, &a).await;
+    let edit = json!({"protocol":2,"epoch":epoch,"since":0,"changes":[
+        {"kind":"wish","id":"x","data":{"title":"A"},"op":"op-x"},
+        {"kind":"wish","id":"y","data":{"title":"A"},"op":"op-y"}
+    ]});
+    let first = sync(&s, &a, edit.clone()).await;
+    assert_eq!(first["revision"], 2);
+    assert_eq!(first["rejected"], json!([]));
+
+    // A 没收到响应，B 随后修改 x、删除 y。
+    sync(
+        &s,
+        &b,
+        json!({"protocol":2,"epoch":epoch,"since":2,"changes":[
+            {"kind":"wish","id":"x","data":{"title":"B"},"op":"op-b1"},
+            {"kind":"wish","id":"y","data":null,"op":"op-b2"}
+        ]}),
+    )
+    .await;
+    s.restart().await;
+    let mut ws = s.ws(&b).await;
+    let retried = sync(&s, &a, edit.clone()).await;
+    assert_eq!(retried["revision"], 4);
+    assert_eq!(
+        retried["changes"],
+        json!([
+            {"kind":"wish","id":"x","data":{"title":"B"}},
+            {"kind":"wish","id":"y","data":null}
+        ])
+    );
+    // 重复请求不通知对方，下一次真正的写入才通知。
+    sync(
+        &s,
+        &a,
+        json!({"protocol":2,"epoch":epoch,"since":4,"changes":[
+            {"kind":"wish","id":"x","data":{"title":"A2"},"op":"op-x2"}
+        ]}),
+    )
+    .await;
+    assert_eq!(
+        receive(&mut ws).await,
+        json!({"type":"sync","data":{"revision":5}})
+    );
+    assert_eq!(shared_ops(&s), 5);
+
+    // 解绑清除标识，重新配对后不受旧标识影响。
+    s.api("DELETE", "pair", &a, Value::Null, 200).await;
+    assert_eq!(shared_ops(&s), 0);
+    s.pair(&a, &b).await;
+    let renewed = sync_epoch(&s, &a).await;
+    let mut again = edit;
+    again["epoch"] = renewed;
+    assert_eq!(sync(&s, &a, again).await["revision"], 2);
+    s.api("DELETE", "device", &b, Value::Null, 200).await;
+    assert_eq!(shared_ops(&s), 0);
+}
+
+#[tokio::test]
+async fn repeated_operations_return_the_current_version() {
+    let s = Server::new().await;
+    let a = s.register().await;
+    let b = s.register().await;
+    s.pair(&a, &b).await;
+    let epoch = sync_epoch(&s, &a).await;
+    let edit = json!([
+        {"kind":"wish","id":"x","data":{"title":"A"},"op":"op-x"},
+        {"kind":"wish","id":"y","data":{"title":"A"},"op":"op-y"}
+    ]);
+    let request = |since: i64, changes: &Value| json!({"protocol":2,"epoch":epoch,"since":since,"changes":changes});
+    sync(&s, &a, request(0, &edit)).await;
+    sync(
+        &s,
+        &b,
+        request(
+            2,
+            &json!([
+                {"kind":"wish","id":"x","data":{"title":"B"},"op":"op-b1"},
+                {"kind":"wish","id":"y","data":null,"op":"op-b2"}
+            ]),
+        ),
+    )
+    .await;
+
+    // A 已拉取到修订号 4，重发时仍返回这两条的当前版本，修订号不变。
+    let current = json!([
+        {"kind":"wish","id":"x","data":{"title":"B"}},
+        {"kind":"wish","id":"y","data":null}
+    ]);
+    assert_eq!(
+        sync(&s, &a, request(4, &edit)).await,
+        json!({"epoch":epoch,"revision":4,"more":false,"changes":current,"rejected":[]})
+    );
+    // 已在本页中的不重复返回。
+    assert_eq!(
+        sync(&s, &a, request(3, &edit)).await["changes"],
+        json!([
+            {"kind":"wish","id":"y","data":null},
+            {"kind":"wish","id":"x","data":{"title":"B"}}
+        ])
+    );
+
+    // 当前版本在后面的页中时提前给出，分页进度仍以本页最后一条为准。
+    for batch in 0..3 {
+        let changes: Vec<Value> = (0..100)
+            .map(|i| json!({"kind":"wish","id":format!("w{batch}-{i}"),"data":{}}))
+            .collect();
+        sync(&s, &b, request(4, &json!(changes))).await;
+    }
+    sync(
+        &s,
+        &b,
+        request(
+            304,
+            &json!([{"kind":"wish","id":"x","data":{"title":"B2"},"op":"op-b3"}]),
+        ),
+    )
+    .await;
+    let page = sync(&s, &a, request(4, &json!([edit[0]]))).await;
+    assert_eq!(page["more"], true);
+    assert_eq!(page["revision"], 204);
+    let changes = page["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 201);
+    assert_eq!(
+        changes[200],
+        json!({"kind":"wish","id":"x","data":{"title":"B2"}})
+    );
+    let rest = sync(&s, &a, request(204, &json!([]))).await;
+    assert_eq!(rest["revision"], 305);
+    assert_eq!(rest["changes"].as_array().unwrap().len(), 101);
+}
+
+#[tokio::test]
+async fn if_absent_changes_never_overwrite_existing_items() {
+    let s = Server::new().await;
+    let a = s.register().await;
+    let b = s.register().await;
+    s.pair(&a, &b).await;
+    let epoch = sync_epoch(&s, &a).await;
+    // x、y、z 的修订号依次为 1、2、3。
+    sync(
+        &s,
+        &b,
+        json!({"protocol":2,"epoch":epoch,"changes":[
+            {"kind":"wish","id":"x","data":{"title":"B"},"op":"b1"},
+            {"kind":"wish","id":"y","data":{"title":"B"},"op":"b2"},
+            {"kind":"wish","id":"z","data":null,"op":"b3"}
+        ]}),
+    )
+    .await;
+    let request = json!({"protocol":2,"epoch":epoch,"since":3,"changes":[
+        {"kind":"wish","id":"x","data":{"title":"A"},"ifAbsent":true},
+        {"kind":"wish","id":"y","data":null,"ifAbsent":true},
+        {"kind":"wish","id":"z","data":{"title":"A"},"ifAbsent":true},
+        {"kind":"wish","id":"none","data":null,"ifAbsent":true},
+        {"kind":"wish","id":"new","data":{"title":"A"},"ifAbsent":true}
+    ]});
+    let expected = json!([
+        {"kind":"wish","id":"new","data":{"title":"A"}},
+        {"kind":"wish","id":"x","data":{"title":"B"}},
+        {"kind":"wish","id":"y","data":{"title":"B"}},
+        {"kind":"wish","id":"z","data":null}
+    ]);
+    // 只写入服务端没有的；没写入的返回当前版本；不为没有的条目留墓碑。
+    let first = sync(&s, &a, request.clone()).await;
+    assert_eq!(first["revision"], 4);
+    assert_eq!(first["changes"], expected);
+    assert_eq!(first["rejected"], json!([]));
+    // 响应丢失后重发，不再写入。
+    let again = sync(&s, &a, request).await;
+    assert_eq!(again["revision"], 4);
+    assert_eq!(again["changes"], expected);
+
+    // v2.1.0 客户端的响应不变，补传被忽略时不额外返回。
+    let old = sync(
+        &s,
+        &a,
+        json!({"epoch":epoch,"since":4,"changes":[
+            {"kind":"wish","id":"x","data":{},"ifAbsent":true}
+        ]}),
+    )
+    .await;
+    assert_eq!(
+        old,
+        json!({"epoch":epoch,"revision":4,"more":false,"changes":[]})
+    );
+}
+
+#[tokio::test]
+async fn readme_example_applies_every_change_once() {
+    let s = Server::new().await;
+    let a = s.register().await;
+    let b = s.register().await;
+    s.pair(&a, &b).await;
+    let epoch = sync_epoch(&s, &a).await;
+    let readme = include_str!("../README.md");
+    let example = readme
+        .split("```json")
+        .find(|part| part.contains("\"protocol\""))
+        .unwrap()
+        .split("```")
+        .next()
+        .unwrap();
+    let mut request: Value = serde_json::from_str(example).unwrap();
+    request["epoch"] = epoch;
+    request["since"] = json!(0);
+    let total = request["changes"].as_array().unwrap().len();
+    let first = sync(&s, &a, request.clone()).await;
+    assert_eq!(first["revision"], total);
+    assert_eq!(first["changes"].as_array().unwrap().len(), total);
+    assert_eq!(sync(&s, &a, request).await["revision"], total);
+}
+
+#[tokio::test]
+async fn missing_data_rejects_the_whole_batch() {
+    let s = Server::new().await;
+    let a = s.register().await;
+    let b = s.register().await;
+    s.pair(&a, &b).await;
+    let epoch = sync_epoch(&s, &a).await;
+    sync(
+        &s,
+        &a,
+        json!({"epoch":epoch,"changes":[{"kind":"wish","id":"x","data":{"title":"x"}}]}),
+    )
+    .await;
+    let mut ws = s.ws(&b).await;
+    for body in [
+        json!({"epoch":epoch,"changes":[
+            {"kind":"wish","id":"y","data":{}},
+            {"kind":"wish","id":"x"}
+        ]}),
+        json!({"epoch":epoch,"changes":[{"kind":"wish","id":"x","data":{},"op":""}]}),
+        json!({"epoch":epoch,"changes":[{"kind":"wish","id":"x","data":{},"op":1}]}),
+        json!({"epoch":epoch,"protocol":3}),
+    ] {
+        let error = s.api("POST", "sync", &a, body, 400).await;
+        assert_eq!(error["error"], "invalid_sync");
+    }
+    let unchanged = sync(&s, &a, json!({"epoch":epoch})).await;
+    assert_eq!(unchanged["revision"], 1);
+    assert_eq!(
+        unchanged["changes"],
+        json!([{"kind":"wish","id":"x","data":{"title":"x"}}])
+    );
+
+    // 显式 null 才是删除。被拒的请求没有通知对方，收到的第一条就是这次删除。
+    let deleted = sync(
+        &s,
+        &a,
+        json!({"epoch":epoch,"since":1,"changes":[{"kind":"wish","id":"x","data":null}]}),
+    )
+    .await;
+    assert_eq!(
+        deleted["changes"],
+        json!([{"kind":"wish","id":"x","data":null}])
+    );
+    assert_eq!(
+        receive(&mut ws).await,
+        json!({"type":"sync","data":{"revision":2}})
+    );
+}
+
+#[tokio::test]
+async fn full_storage_only_rejects_new_items() {
+    let s = Server::new().await;
+    let a = s.register().await;
+    let b = s.register().await;
+    s.pair(&a, &b).await;
+    let epoch = sync_epoch(&s, &a).await;
+    {
+        let mut db = rusqlite::Connection::open(s.dir.path().join("test.sqlite")).unwrap();
+        let tx = db.transaction().unwrap();
+        for i in 1..=5000 {
+            tx.execute(
+                "INSERT INTO shared_items(pair, kind, id, revision, data)
+                 SELECT id, 'wish', ?, ?, '{}' FROM pairs",
+                rusqlite::params![format!("w{i}"), i],
+            )
+            .unwrap();
+        }
+        tx.execute("UPDATE pairs SET revision = 5000", []).unwrap();
+        tx.commit().unwrap();
+    }
+    let changes = json!([
+        {"kind":"wish","id":"new","data":{},"op":"o1"},
+        {"kind":"wish","id":"w1","data":{"title":"改"},"op":"o2"},
+        {"kind":"wish","id":"w2","data":null,"op":"o3"}
+    ]);
+    let partial = sync(
+        &s,
+        &a,
+        json!({"protocol":2,"epoch":epoch,"since":5000,"changes":changes}),
+    )
+    .await;
+    assert_eq!(partial["rejected"], json!([{"kind":"wish","id":"new"}]));
+    assert_eq!(partial["revision"], 5002);
+    assert_eq!(partial["changes"].as_array().unwrap().len(), 2);
+    let pulled = sync(&s, &b, json!({"protocol":2,"epoch":epoch,"since":5000})).await;
+    assert_eq!(pulled["changes"], partial["changes"]);
+    // 被拒的标识没有记为已写入。
+    assert_eq!(shared_ops(&s), 2);
+
+    // v2.1.0 客户端看不懂 rejected，仍整批拒绝。
+    let error = s
+        .api(
+            "POST",
+            "sync",
+            &a,
+            json!({"epoch":epoch,"since":5002,"changes":[
+                {"kind":"wish","id":"w3","data":null},
+                {"kind":"wish","id":"new","data":{}}
+            ]}),
+            507,
+        )
+        .await;
+    assert_eq!(error["error"], "storage_full");
+    let after = sync(&s, &a, json!({"epoch":epoch,"since":5002})).await;
+    assert_eq!(
+        after,
+        json!({"epoch":epoch,"revision":5002,"more":false,"changes":[]})
+    );
+}
+
+#[tokio::test]
+async fn upgrades_a_v2_1_0_database_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = ("a".repeat(43), "b".repeat(43));
+    let hash = |token: &str| {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(token))
+    };
+    // v2.1.0 的表结构，两台设备已配对并有共享条目。
+    let db = rusqlite::Connection::open(dir.path().join("test.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE devices (
+           id TEXT PRIMARY KEY NOT NULL,
+           token_hash TEXT UNIQUE NOT NULL,
+           partner_id TEXT UNIQUE REFERENCES devices(id) CHECK (partner_id <> id),
+           code_hash TEXT UNIQUE,
+           expires_at INTEGER,
+           snapshot TEXT,
+           CHECK ((code_hash IS NULL) = (expires_at IS NULL)),
+           CHECK (partner_id IS NULL OR code_hash IS NULL),
+           CHECK (partner_id IS NOT NULL OR snapshot IS NULL)
+         ) STRICT;
+         CREATE TABLE pairs (
+           id TEXT PRIMARY KEY NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+           epoch TEXT NOT NULL,
+           revision INTEGER NOT NULL
+         ) STRICT;
+         CREATE TABLE shared_items (
+           pair TEXT NOT NULL REFERENCES pairs(id) ON DELETE CASCADE,
+           kind TEXT NOT NULL,
+           id TEXT NOT NULL,
+           revision INTEGER NOT NULL,
+           data TEXT,
+           PRIMARY KEY (pair, kind, id)
+         ) STRICT;
+         CREATE INDEX shared_revision ON shared_items(pair, revision);",
+    )
+    .unwrap();
+    for (id, token) in [("dev-a", &a), ("dev-b", &b)] {
+        db.execute(
+            "INSERT INTO devices(id, token_hash) VALUES (?, ?)",
+            [id, hash(token).as_str()],
+        )
+        .unwrap();
+    }
+    db.execute_batch(
+        "UPDATE devices SET partner_id = 'dev-b' WHERE id = 'dev-a';
+         UPDATE devices SET partner_id = 'dev-a' WHERE id = 'dev-b';
+         INSERT INTO pairs VALUES ('dev-a', 'old-epoch', 2);
+         INSERT INTO shared_items VALUES ('dev-a', 'event', 'e1', 1, '{\"name\":\"在一起\"}');
+         INSERT INTO shared_items VALUES ('dev-a', 'wish', 'w1', 2, NULL);",
+    )
+    .unwrap();
+    drop(db);
+
+    let s = Server::start(
+        dir,
+        Arc::new(AtomicI64::new(START)),
+        Duration::from_secs(30),
+    )
+    .await;
+    // v2.1.0 客户端的请求照常处理，epoch 不变，响应没有多余字段。
+    let old = sync(&s, &a, json!({"epoch":"old-epoch","since":0,"changes":[]})).await;
+    assert_eq!(
+        old,
+        json!({"epoch":"old-epoch","revision":2,"more":false,"changes":[
+            {"kind":"event","id":"e1","data":{"name":"在一起"}},
+            {"kind":"wish","id":"w1","data":null}
+        ]})
+    );
+    let edit = json!({"protocol":2,"epoch":"old-epoch","since":2,"changes":[
+        {"kind":"event","id":"e1","data":{"name":"改名"},"op":"o"}
+    ]});
+    assert_eq!(sync(&s, &b, edit.clone()).await["revision"], 3);
+    assert_eq!(sync(&s, &b, edit).await["revision"], 3);
+}
