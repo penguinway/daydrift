@@ -3,7 +3,7 @@ use std::path::Path;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use jiff::Timestamp;
 use rand::{Rng, rngs::OsRng};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -35,6 +35,11 @@ fn digest(value: &str) -> String {
 /// 配对的分区键：两台设备中较小的 ID。
 fn pair_key<'a>(a: &'a str, b: &'a str) -> &'a str {
     if a < b { a } else { b }
+}
+
+/// 依次为 kind、id、revision、data。
+fn shared_item(row: &Row) -> rusqlite::Result<(String, String, i64, Option<String>)> {
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
 }
 
 fn set_partner(db: &Connection, id: &str, partner: Option<&str>) -> Result<()> {
@@ -221,29 +226,56 @@ impl Store {
             [pair],
             |row| row.get(0),
         )?;
+        let mut rejected = Vec::new();
+        let mut skipped = Vec::new();
         for change in request.changes {
+            if let Some(op) = &change.op {
+                let applied = tx
+                    .prepare_cached("SELECT 1 FROM shared_ops WHERE pair = ? AND op = ?")?
+                    .exists(params![pair, op])?;
+                // 上次已写入但响应丢失，对方可能又改过，不能再覆盖。
+                if applied {
+                    skipped.push((change.kind, change.id));
+                    continue;
+                }
+            }
             let exists = tx
                 .prepare_cached(
                     "SELECT 1 FROM shared_items WHERE pair = ? AND kind = ? AND id = ?",
                 )?
                 .exists(params![pair, change.kind, change.id])?;
-            if exists && change.if_absent {
-                continue;
+            if change.if_absent {
+                if exists {
+                    skipped.push((change.kind, change.id));
+                    continue;
+                }
+                // 本就没有，不必为一次有条件的删除留下墓碑。
+                if change.data.is_none() {
+                    continue;
+                }
             }
             if !exists {
-                count += 1;
-                if count > MAX_ITEMS {
+                if count >= MAX_ITEMS {
+                    if request.partial {
+                        rejected.push(json!({"kind":change.kind,"id":change.id}));
+                        continue;
+                    }
                     return Err(ApiError(
                         axum::http::StatusCode::INSUFFICIENT_STORAGE,
                         "storage_full",
                     ));
                 }
+                count += 1;
             }
             revision += 1;
             tx.prepare_cached(
                 "INSERT OR REPLACE INTO shared_items(pair, kind, id, revision, data) VALUES (?, ?, ?, ?, ?)",
             )?
             .execute(params![pair, change.kind, change.id, revision, change.data])?;
+            if let Some(op) = &change.op {
+                tx.prepare_cached("INSERT INTO shared_ops(pair, op) VALUES (?, ?)")?
+                    .execute(params![pair, op])?;
+            }
         }
         if revision != start {
             tx.execute(
@@ -256,14 +288,10 @@ impl Store {
                 "SELECT kind, id, revision, data FROM shared_items
                  WHERE pair = ? AND revision > ? ORDER BY revision LIMIT ?",
             )?
-            .query_map(params![pair, request.since, PAGE as i64 + 1], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                ))
-            })?
+            .query_map(
+                params![pair, request.since, PAGE as i64 + 1],
+                shared_item,
+            )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let more = rows.len() > PAGE;
         rows.truncate(PAGE);
@@ -271,6 +299,25 @@ impl Store {
             Some(row) if more => row.2,
             _ => revision,
         };
+        // 客户端可能早已拉取过这些条目，又因本机修改待发而没有采用。
+        // 随本次响应再给一次当前版本，不影响分页进度。v2.1.0 客户端不需要。
+        if !request.partial {
+            skipped.clear();
+        }
+        for (kind, id) in skipped {
+            let current = tx
+                .prepare_cached(
+                    "SELECT kind, id, revision, data FROM shared_items
+                     WHERE pair = ? AND kind = ? AND id = ?",
+                )?
+                .query_row(params![pair, kind, id], shared_item)
+                .optional()?;
+            let Some(item) = current else { continue };
+            // 修订号在一次配对内唯一，相同即已在本页中。
+            if !rows.iter().any(|row| row.2 == item.2) {
+                rows.push(item);
+            }
+        }
         let mut changes = Vec::with_capacity(rows.len());
         for (kind, id, _, data) in rows {
             let data = match data {
@@ -283,7 +330,10 @@ impl Store {
             changes.push(json!({"kind":kind,"id":id,"data":data}));
         }
         tx.commit()?;
-        let result = json!({"epoch":epoch,"revision":last,"more":more,"changes":changes});
+        let mut result = json!({"epoch":epoch,"revision":last,"more":more,"changes":changes});
+        if request.partial {
+            result["rejected"] = Value::Array(rejected);
+        }
         Ok((result, (revision != start).then_some(revision)))
     }
 }

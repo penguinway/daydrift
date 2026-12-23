@@ -97,22 +97,29 @@ pub struct SyncChange {
     pub id: String,
     /// 序列化后的 JSON 对象，None 表示删除。
     pub data: Option<String>,
-    /// 为 true 时仅在服务端尚无该条目（含墓碑）时写入，用于配对后的首次合并。
+    /// 仅在服务端尚无该条目（含墓碑）时写入。
     pub if_absent: bool,
+    /// 客户端为每次修改生成的标识，同一标识只写入一次。
+    pub op: Option<String>,
 }
 
 pub struct SyncRequest {
     pub epoch: Option<String>,
     pub since: i64,
     pub changes: Vec<SyncChange>,
+    /// 协议 2：容量不足时只拒绝新增条目，并在响应中列出；没有写入的条目返回当前版本。
+    /// v2.1.0 客户端不认识该列表，仍须整批拒绝，否则会误以为已写入。
+    pub partial: bool,
 }
 
 fn sync_change(value: &Value) -> Option<SyncChange> {
     let fields = value.as_object()?;
-    if !fields
-        .keys()
-        .all(|key| matches!(key.as_str(), "kind" | "id" | "data" | "ifAbsent"))
-    {
+    if !fields.keys().all(|key| {
+        matches!(
+            key.as_str(),
+            "kind" | "id" | "data" | "ifAbsent" | "op"
+        )
+    }) {
         return None;
     }
     let kind = match fields.get("kind")?.as_str()? {
@@ -125,37 +132,51 @@ fn sync_change(value: &Value) -> Option<SyncChange> {
     if !text(id, 64) || id == "" {
         return None;
     }
-    let data = match fields.get("data") {
-        None | Some(Value::Null) => None,
-        Some(object @ Value::Object(_)) => {
+    // 只有显式的 null 才是删除，缺失视为格式错误。
+    let data = match fields.get("data")? {
+        Value::Null => None,
+        object @ Value::Object(_) => {
             let raw = object.to_string();
             if raw.len() > MAX_ITEM {
                 return None;
             }
             Some(raw)
         }
-        Some(_) => return None,
+        _ => return None,
     };
     let if_absent = match fields.get("ifAbsent") {
         None => false,
         Some(flag) => flag.as_bool()?,
+    };
+    let op = match fields.get("op") {
+        None => None,
+        Some(value) if text(value, 64) && value != "" => Some(value.as_str()?.to_owned()),
+        Some(_) => return None,
     };
     Some(SyncChange {
         kind,
         id: id.as_str()?.to_owned(),
         data,
         if_absent,
+        op,
     })
 }
 
 pub fn parse_sync(data: &Value) -> Option<SyncRequest> {
     let fields = data.as_object()?;
-    if !fields
-        .keys()
-        .all(|key| matches!(key.as_str(), "epoch" | "since" | "changes"))
-    {
+    if !fields.keys().all(|key| {
+        matches!(
+            key.as_str(),
+            "protocol" | "epoch" | "since" | "changes"
+        )
+    }) {
         return None;
     }
+    let partial = match fields.get("protocol") {
+        None => false,
+        Some(version) if version.as_u64() == Some(2) => true,
+        Some(_) => return None,
+    };
     let epoch = match fields.get("epoch") {
         None | Some(Value::Null) => None,
         Some(value) if text(value, 64) => Some(value.as_str()?.to_owned()),
@@ -179,6 +200,7 @@ pub fn parse_sync(data: &Value) -> Option<SyncRequest> {
         epoch,
         since,
         changes,
+        partial,
     })
 }
 

@@ -267,11 +267,28 @@ class _PairingCardState extends ConsumerState<_PairingCard> {
     if (saved && mounted) setState(() => _editingServer = false);
   }
 
-  Future<void> _createInvite() =>
-      _run(ref.read(presenceProvider.notifier).createInvite);
+  /// 配对会合并双方全部内容，换人配对时也包括上次配对留下的，先征得同意。
+  Future<bool> _confirmSharing() async {
+    final confirmed = await confirmIsland(
+      context,
+      title: '和 TA 共享本机内容？',
+      message: '配对后，这台手机上现有的全部纪念日、心愿和分类都会共享给对方，包括以前和别人配对时留下的。不想共享的内容请先删除。',
+      action: '同意并继续',
+    );
+    return confirmed && mounted;
+  }
+
+  Future<void> _createInvite() async {
+    if (_busy) return;
+    // 重新生成时已经同意过。
+    if (widget.state.invite == null && !await _confirmSharing()) return;
+    await _run(ref.read(presenceProvider.notifier).createInvite);
+  }
 
   Future<void> _join() async {
     FocusManager.instance.primaryFocus?.unfocus();
+    if (_busy || _codeCtrl.text.length != 6) return;
+    if (!await _confirmSharing()) return;
     await _run(
         () => ref.read(presenceProvider.notifier).joinWithCode(_codeCtrl.text));
   }
@@ -305,7 +322,7 @@ class _PairingCardState extends ConsumerState<_PairingCard> {
     final invite = widget.state.invite;
     return _Section(
       title: '和 TA 配对',
-      description: '一个人生成配对码，另一个人输入即可。',
+      description: '一个人生成配对码，另一个人输入即可。配对后，本机现有的全部纪念日、心愿和分类都会共享给对方，包括以前配对留下的。',
       children: [
         if (invite != null) ...[
           _InviteCode(key: ValueKey(invite.code), invite: invite),

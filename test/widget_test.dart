@@ -21,11 +21,20 @@ import 'package:love_time/screens/now_screen.dart';
 import 'package:love_time/services/presence_sync_service.dart';
 import 'package:love_time/widgets/resonance_glow.dart';
 import 'package:love_time/widgets/trip_card.dart';
+import 'package:love_time/widgets/wish_card.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// 设置 [gate] 后读取和写入都会等待：没有改动的保存可能只读取、不写入，
+/// 只挡写入就停不在「保存中…」。[failure] 只在写入时抛出。
 class _SlowEventsRepository extends EventsRepository {
   Completer<void>? gate;
   Object? failure;
+
+  @override
+  Future<List<EventModel>> loadEvents() async {
+    await gate?.future;
+    return super.loadEvents();
+  }
 
   @override
   Future<void> saveEvents(List<EventModel> events) async {
@@ -35,14 +44,30 @@ class _SlowEventsRepository extends EventsRepository {
   }
 }
 
+/// 与 [_SlowEventsRepository] 相同，[gate] 同时挡住心愿的读取和写入。
 class _SlowWishesRepository extends WishesRepository {
   Completer<void>? gate;
   Object? failure;
+  Object? categoryFailure;
+  int wishSaves = 0;
+
+  @override
+  Future<List<WishModel>> loadWishes() async {
+    await gate?.future;
+    return super.loadWishes();
+  }
+
+  @override
+  Future<void> saveCategories(List<String> categories) async {
+    if (categoryFailure case final error?) throw error;
+    await super.saveCategories(categories);
+  }
 
   @override
   Future<void> saveWishes(List<WishModel> wishes) async {
     await gate?.future;
     if (failure case final error?) throw error;
+    wishSaves++;
     await super.saveWishes(wishes);
   }
 }
@@ -864,6 +889,469 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('已收进纪念日'), findsOneWidget);
       expect(find.text('转为纪念日'), findsNothing);
+    });
+
+    testWidgets('编辑期间纪念日被对方删除，保存时如实提示且不恢复', (tester) async {
+      await pumpApp(tester, stored: {
+        'events': _events(
+            [EventModel(id: 'e1', name: '相识那天', date: _daysFromNow(-100))]),
+      });
+      await openTab(tester, '时光');
+      await tester.tap(find.text('相识那天'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, '相识纪念日');
+      await tester.pump();
+
+      final container =
+          ProviderScope.containerOf(tester.element(find.text('编辑纪念日')));
+      unawaited(container.read(eventsProvider.notifier).applyRemote(
+        {'e1': null},
+        valid: () => true,
+        keep: (_) => true,
+        confirmed: (_) => true,
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('save-button')));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('已被 TA 删除'), findsOneWidget);
+      expect(find.text('纪念日已保存'), findsNothing);
+      expect(find.text('编辑纪念日'), findsOneWidget);
+      final prefs = await SharedPreferences.getInstance();
+      expect(jsonDecode(prefs.getString('events')!), isEmpty);
+    });
+
+    testWidgets('编辑期间心愿被对方删除，保存时如实提示且不恢复', (tester) async {
+      await pumpApp(tester, stored: {
+        'wishes_data': _wishes([
+          WishModel(
+            id: 'w1',
+            title: '看极光',
+            category: '旅行',
+            createdAt: _daysFromNow(-30),
+          ),
+        ]),
+      });
+      await openWishes(tester);
+      await tester.tap(find.text('看极光'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, '去看极光');
+      await tester.pump();
+
+      final container =
+          ProviderScope.containerOf(tester.element(find.text('编辑心愿')));
+      unawaited(container
+          .read(wishesProvider.notifier)
+          .applyRemote({'w1': null}, keep: (_) => true));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('save-button')));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('已被 TA 删除'), findsOneWidget);
+      expect(find.text('心愿已保存'), findsNothing);
+      expect(find.text('编辑心愿'), findsOneWidget);
+      final prefs = await SharedPreferences.getInstance();
+      expect(jsonDecode(prefs.getString('wishes_data')!), isEmpty);
+    });
+
+    /// 已配对时待发队列中的条目。
+    Future<List<String>> queued() async {
+      final prefs = await SharedPreferences.getInstance();
+      final progress = jsonDecode(prefs.getString('shared_sync')!) as Map;
+      return [
+        for (final change in progress['outbox'] as List)
+          '${change['kind']}/${change['id']}',
+      ];
+    }
+
+    Future<void> pickNewCategory(WidgetTester tester, String name) async {
+      await tapVisible(tester, find.text('+ 自定义'));
+      await tester.enterText(find.byType(TextField).last, name);
+      await tester.tap(find.text('确定'));
+      await tester.pumpAndSettle();
+    }
+
+    final pairedProgress = jsonEncode({
+      'format': 2,
+      'partnerId': 'partner-1',
+      'epoch': 'epoch-1',
+      'revision': 0,
+      'outbox': <Object>[],
+    });
+
+    testWidgets('心愿已保存而分类没存上时如实提示，再次保存只补分类', (tester) async {
+      final repository = _SlowWishesRepository();
+      await pumpApp(tester, stored: {
+        'shared_sync': pairedProgress,
+        'wishes_data': _wishes([
+          WishModel(
+            id: 'w1',
+            title: '看极光',
+            category: '旅行',
+            createdAt: _daysFromNow(-30),
+          ),
+        ]),
+      }, overrides: [wishesRepositoryProvider.overrideWithValue(repository)]);
+      await openWishes(tester);
+      await tester.tap(find.text('看极光'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, '去看极光');
+      await tester.pump();
+      await pickNewCategory(tester, '露营');
+
+      repository.categoryFailure = StateError('磁盘已满');
+      await tester.tap(find.byKey(const ValueKey('save-button')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('心愿已保存，但分类「露营」没有保存'), findsOneWidget);
+      expect(find.text('编辑心愿'), findsOneWidget);
+      expect(repository.wishSaves, 1);
+      expect((await repository.loadWishes()).single.title, '去看极光');
+      expect(await repository.loadCategories(), isNot(contains('露营')));
+      expect(await queued(), ['wish/w1']);
+
+      repository.categoryFailure = null;
+      await tester.tap(find.byKey(const ValueKey('save-button')));
+      await tester.pumpAndSettle();
+      expect(find.text('编辑心愿'), findsNothing);
+      expect(repository.wishSaves, 1);
+      expect(await repository.loadCategories(), contains('露营'));
+      expect(await queued(), ['wish/w1', 'category/露营']);
+    });
+
+    testWidgets('补存分类前心愿被对方删除，不留下新分类', (tester) async {
+      final repository = _SlowWishesRepository();
+      await pumpApp(tester, stored: {
+        'wishes_data': _wishes([
+          WishModel(
+            id: 'w1',
+            title: '看极光',
+            category: '旅行',
+            createdAt: _daysFromNow(-30),
+          ),
+        ]),
+      }, overrides: [wishesRepositoryProvider.overrideWithValue(repository)]);
+      await openWishes(tester);
+      await tester.tap(find.text('看极光'));
+      await tester.pumpAndSettle();
+      await pickNewCategory(tester, '露营');
+      repository.categoryFailure = StateError('磁盘已满');
+      await tester.tap(find.byKey(const ValueKey('save-button')));
+      await tester.pumpAndSettle();
+
+      final container =
+          ProviderScope.containerOf(tester.element(find.text('编辑心愿')));
+      unawaited(container
+          .read(wishesProvider.notifier)
+          .applyRemote({'w1': null}, keep: (_) => true));
+      await tester.pumpAndSettle();
+      repository.categoryFailure = null;
+      await tester.tap(find.byKey(const ValueKey('save-button')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('已被 TA 删除'), findsOneWidget);
+      expect(await repository.loadWishes(), isEmpty);
+      expect(await repository.loadCategories(), isNot(contains('露营')));
+    });
+
+    testWidgets('新增时分类已保存而心愿没存上，如实提示并可重试', (tester) async {
+      final repository = _SlowWishesRepository();
+      await pumpApp(tester,
+          stored: {'shared_sync': pairedProgress},
+          overrides: [wishesRepositoryProvider.overrideWithValue(repository)]);
+      await openWishes(tester);
+      await tester.tap(find.byKey(const ValueKey('add-button')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, '看星星');
+      await tester.pump();
+      await pickNewCategory(tester, '露营');
+
+      repository.failure = StateError('磁盘已满');
+      await tester.tap(find.byKey(const ValueKey('save-button')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('分类「露营」已保存，但心愿没有保存'), findsOneWidget);
+      expect(await repository.loadCategories(), contains('露营'));
+      expect(await repository.loadWishes(), isEmpty);
+      expect(await queued(), ['category/露营']);
+
+      repository.failure = null;
+      await tester.tap(find.byKey(const ValueKey('save-button')));
+      await tester.pumpAndSettle();
+      expect(find.text('新的心愿'), findsNothing);
+      final saved = (await repository.loadWishes()).single;
+      expect((saved.title, saved.category), ('看星星', '露营'));
+      expect(await queued(), ['category/露营', 'wish/${saved.id}']);
+    });
+
+    for (final action in const ['只改提醒', '只改名称', '什么都不改']) {
+      testWidgets('编辑期间对方改了纪念日，$action后保存不会改回', (tester) async {
+        await pumpApp(tester, stored: {
+          'shared_sync': pairedProgress,
+          'events': _events([
+            EventModel(id: 'e1', name: '相识那天', date: _daysFromNow(-100)),
+          ]),
+        });
+        await openTab(tester, '时光');
+        await tester.tap(find.text('相识那天'));
+        await tester.pumpAndSettle();
+        final container =
+            ProviderScope.containerOf(tester.element(find.text('编辑纪念日')));
+        unawaited(container.read(eventsProvider.notifier).applyRemote(
+          {
+            'e1': EventModel(
+                id: 'e1', name: 'TA 改的', date: _daysFromNow(-50)),
+          },
+          valid: () => true,
+          keep: (_) => true,
+          confirmed: (_) => true,
+        ));
+        await tester.pumpAndSettle();
+
+        if (action == '只改提醒') await tester.tap(find.byType(Switch));
+        if (action == '只改名称') {
+          await tester.enterText(find.byType(TextField).first, '我改的');
+        }
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('save-button')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('编辑纪念日'), findsNothing);
+        final prefs = await SharedPreferences.getInstance();
+        final saved = EventModel.fromJson(
+            (jsonDecode(prefs.getString('events')!) as List).single
+                as Map<String, dynamic>);
+        final renamed = action == '只改名称';
+        expect(saved.name, renamed ? '我改的' : 'TA 改的');
+        expect(saved.date, _daysFromNow(-50));
+        expect(saved.reminderEnabled, action == '只改提醒');
+        expect(await queued(), [if (renamed) 'event/e1']);
+      });
+    }
+
+    testWidgets('编辑期间对方改了心愿，没有改动的保存不写回旧内容和旧分类', (tester) async {
+      final opened = WishModel(
+        id: 'w1',
+        title: '看极光',
+        category: '旅行',
+        createdAt: _daysFromNow(-30),
+      );
+      await pumpApp(tester, stored: {
+        'shared_sync': pairedProgress,
+        'wishes_data': _wishes([opened]),
+        'wish_categories': ['美食'],
+      });
+      await openWishes(tester);
+      await tester.tap(find.text('看极光'));
+      await tester.pumpAndSettle();
+      final container =
+          ProviderScope.containerOf(tester.element(find.text('编辑心愿')));
+      unawaited(container.read(wishesProvider.notifier).applyRemote(
+        {'w1': opened.copyWith(title: 'TA 改的', category: '美食')},
+        keep: (_) => true,
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('save-button')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('编辑心愿'), findsNothing);
+      final repository = WishesRepository();
+      final saved = (await repository.loadWishes()).single;
+      expect((saved.title, saved.category), ('TA 改的', '美食'));
+      expect(await repository.loadCategories(), ['美食']);
+      expect(await queued(), isEmpty);
+    });
+
+    for (final (name, marks) in const [
+      ('来历不明', {'ifAbsent': true, 'uncertain': true}),
+      ('等待重发', {'op': 'o1'}),
+    ]) {
+      testWidgets('没有改动就保存心愿，不替换$name的待发内容', (tester) async {
+        final wish = WishModel(
+          id: 'w1',
+          title: '看极光',
+          category: '旅行',
+          createdAt: _daysFromNow(-30),
+        );
+        final entry = {
+          'kind': 'wish',
+          'id': 'w1',
+          'data': wish.toJson()..remove('id'),
+          ...marks,
+        };
+        await pumpApp(tester, stored: {
+          'shared_sync': jsonEncode({
+            ...jsonDecode(pairedProgress) as Map<String, dynamic>,
+            'outbox': [entry],
+          }),
+          'wishes_data': _wishes([wish]),
+        });
+        await openWishes(tester);
+        await tester.tap(find.text('看极光'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('save-button')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('编辑心愿'), findsNothing);
+        final prefs = await SharedPreferences.getInstance();
+        final progress = jsonDecode(prefs.getString('shared_sync')!) as Map;
+        expect(progress['outbox'], [entry]);
+      });
+    }
+
+    /// 首页已显示 [shown] 时应用对方的内容 [theirs]（null 为删除），不重建卡片就
+    /// 触发旧卡片的状态按钮。返回保存后的列表和待发队列。
+    Future<({List<dynamic> wishes, List<dynamic> outbox})> advanceStaleCard(
+      WidgetTester tester, {
+      required WishModel shown,
+      required WishModel? theirs,
+      List<Object> outbox = const [],
+    }) async {
+      await pumpApp(tester, stored: {
+        'shared_sync': jsonEncode({
+          ...jsonDecode(pairedProgress) as Map<String, dynamic>,
+          'outbox': outbox,
+        }),
+        'wishes_data': _wishes([shown]),
+      });
+      await openWishes(tester);
+      if (shown.status == WishStatus.completed) {
+        await tester.tap(find.text('已达成 1 个'));
+        await tester.pumpAndSettle();
+      }
+      final advance = tester.widget<WishCard>(find.byType(WishCard)).onAdvance;
+      final container =
+          ProviderScope.containerOf(tester.element(find.byType(WishCard)));
+      await container
+          .read(wishesProvider.notifier)
+          .applyRemote({shown.id: theirs}, keep: (_) => true);
+      // 对方的内容已经生效，而卡片还是旧的。
+      expect(
+        container.read(wishesProvider).requireValue.map((w) => w.toJson()),
+        [if (theirs != null) theirs.toJson()],
+      );
+      expect(
+        tester.widget<WishCard>(find.byType(WishCard)).wish.toJson(),
+        shown.toJson(),
+      );
+
+      advance();
+      await tester.pumpAndSettle();
+      final prefs = await SharedPreferences.getInstance();
+      final progress = jsonDecode(prefs.getString('shared_sync')!) as Map;
+      return (
+        wishes: jsonDecode(prefs.getString('wishes_data')!) as List<dynamic>,
+        outbox: progress['outbox'] as List<dynamic>,
+      );
+    }
+
+    WishModel shownWish(WishStatus status) => WishModel(
+          id: 'w1',
+          title: '看极光',
+          description: '冬天去',
+          category: '旅行',
+          targetDate: _daysFromNow(30),
+          status: status,
+          createdAt: _daysFromNow(-30),
+          completedAt:
+              status == WishStatus.completed ? _daysFromNow(-3) : null,
+        );
+
+    WishModel editedByPartner(WishModel wish) => wish.copyWith(
+          title: '去冰岛看极光',
+          description: '带上三脚架',
+          category: '体验',
+          targetDate: _daysFromNow(60),
+        );
+
+    for (final (from, to) in const [
+      (WishStatus.todo, WishStatus.planning),
+      (WishStatus.planning, WishStatus.completed),
+      (WishStatus.completed, WishStatus.todo),
+    ]) {
+      testWidgets('卡片未刷新时把${from.label}改为${to.label}，不改回对方刚改的内容',
+          (tester) async {
+        final shown = shownWish(from);
+        final theirs = editedByPartner(shown);
+        final start = DateTime.now();
+        final result =
+            await advanceStaleCard(tester, shown: shown, theirs: theirs);
+
+        final saved = result.wishes.single as Map<String, dynamic>;
+        final completedAt = saved['completedAt'] as String?;
+        if (to == WishStatus.completed) {
+          expect(DateTime.parse(completedAt!).isBefore(start), isFalse);
+        } else {
+          expect(completedAt, isNull);
+        }
+        // 除状态和完成时间外都是对方的内容。
+        final expected = {
+          ...theirs.toJson(),
+          'status': to.name,
+          'completedAt': completedAt,
+        };
+        expect(saved, expected);
+        final change = result.outbox.single as Map;
+        expect((change['kind'], change['id']), ('wish', 'w1'));
+        expect(change['data'], {...expected}..remove('id'));
+      });
+    }
+
+    for (final pending in const [false, true]) {
+      testWidgets('卡片未刷新而对方已改为目标状态，${pending ? '不替换待发内容' : '不产生待发内容'}',
+          (tester) async {
+        final shown = shownWish(WishStatus.planning);
+        final theirs = editedByPartner(shown).copyWith(
+          status: WishStatus.completed,
+          completedAt: _daysFromNow(-1),
+        );
+        final outbox = [
+          if (pending)
+            {
+              'kind': 'wish',
+              'id': 'w1',
+              'data': shown.toJson()..remove('id'),
+              'op': 'o1',
+            },
+        ];
+        final result = await advanceStaleCard(
+          tester,
+          shown: shown,
+          theirs: theirs,
+          outbox: outbox,
+        );
+        expect(result.wishes, [theirs.toJson()]);
+        expect(result.outbox, outbox);
+      });
+    }
+
+    testWidgets('卡片未刷新而心愿已被对方删除，切换状态不会恢复', (tester) async {
+      final result = await advanceStaleCard(
+        tester,
+        shown: shownWish(WishStatus.planning),
+        theirs: null,
+      );
+      expect(result.wishes, isEmpty);
+      expect(result.outbox, isEmpty);
+      expect(find.byType(WishCard), findsNothing);
+      expect(find.text('心愿达成'), findsNothing);
+    });
+
+    testWidgets('自定义分类含特殊字符时提示且不采用', (tester) async {
+      await pumpApp(tester);
+      await openWishes(tester);
+      await tester.tap(find.byKey(const ValueKey('add-button')));
+      await tester.pumpAndSettle();
+      Future<void> enterCategory(String name) async {
+        await tapVisible(tester, find.text('+ 自定义'));
+        await tester.enterText(find.byType(TextField).last, name);
+        await tester.tap(find.text('确定'));
+        await tester.pumpAndSettle();
+      }
+
+      await enterCategory('露\t营');
+      expect(find.textContaining('分类名称太长或含有特殊字符'), findsOneWidget);
+      expect(find.text('露\t营'), findsNothing);
+
+      await enterCategory('露营');
+      expect(find.text('露营'), findsOneWidget);
     });
 
     testWidgets('本地数据损坏时友好提示且不覆盖', (tester) async {
@@ -1848,13 +2336,32 @@ void main() {
       await pumpApp(tester,
           state: const PresenceState(serverUrl: 'https://example.com'));
       await openTab(tester, '我们');
+      expect(find.textContaining('都会共享给对方'), findsOneWidget);
+
+      // 生成与加入前都要先同意共享本机内容，取消则什么都不做。
       await tester.tap(find.byKey(const ValueKey('create-invite')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('以前和别人配对时留下的'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(find.text('246810'), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('create-invite')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('同意并继续'));
       await tester.pumpAndSettle();
       expect(find.text('246810'), findsOneWidget);
 
       await tester.enterText(find.byKey(const ValueKey('pair-code')), '13579a0');
       await tester.pump();
       await tapCentered(tester, find.byKey(const ValueKey('join-pair')));
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(presence.joined, isNull);
+
+      await tapCentered(tester, find.byKey(const ValueKey('join-pair')));
+      await tester.tap(find.text('同意并继续'));
+      await tester.pumpAndSettle();
       expect(presence.joined, '135790');
       await tester.drag(find.byType(ListView).last, const Offset(0, 600));
       await tester.pumpAndSettle();
